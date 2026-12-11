@@ -1,17 +1,19 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-بوت سكريبتات بايثون — نسخة Render (خدمة ويب) مع تخزين على GitHub.
+بوت سكريبتات بايثون — نسخة Render (خدمة ويب) مع تخزين على Hugging Face.
 
 متغيرات البيئة المطلوبة:
   TELEGRAM_BOT_TOKEN  توكن البوت من BotFather
   OWNER_ID            رقم تيليجرام بتاع صاحب البوت
-  GITHUB_TOKEN        توكن GitHub بصلاحية قراءة وكتابة على ريبو السكريبتات
-  GITHUB_REPO         الريبو الخاص بالسكريبتات، بالشكل: user/repo
-  GITHUB_BRANCH       (اختياري) اسم الفرع، الافتراضي main
+  HF_TOKEN            توكن Hugging Face بصلاحية كتابة على الداتاسيت
+  HF_REPO             الداتاسيت الخاص بالسكريبتات، بالشكل: user/dataset
+  HF_BRANCH           (اختياري) اسم الفرع، الافتراضي main
+  PUBLIC_URL          رابط الخدمة، لتشغيل وضع الويبهوك
+  WEBHOOK_SECRET      سر عشوائي بيحمي مسار الويبهوك
 
-السكريبتات بتتخزن في ريبو GitHub خاص في فولدر scripts/، فمفيش حاجة بتضيع لو
-الخدمة عملت ريستارت. البوت بيرد على صاحب البوت بس، وأي حد تاني بيتجاهله تمامًا.
+السكريبتات بتتخزن في داتاسيت خاص على Hugging Face في فولدر scripts/، فمفيش حاجة
+بتضيع لو الخدمة عملت ريستارت. البوت بيرد على صاحب البوت بس، وأي حد تاني بيتجاهله.
 """
 
 import base64
@@ -30,9 +32,13 @@ import urllib.request
 # ================== الإعدادات ==================
 
 TELEGRAM_BOT_TOKEN = (os.environ.get("TELEGRAM_BOT_TOKEN") or "").strip()
-GH_TOKEN = (os.environ.get("GITHUB_TOKEN") or "").strip()
-GH_REPO = (os.environ.get("GITHUB_REPO") or "").strip()
-GH_BRANCH = (os.environ.get("GITHUB_BRANCH") or "main").strip() or "main"
+HF_TOKEN = (os.environ.get("HF_TOKEN") or "").strip()
+HF_REPO = (os.environ.get("HF_REPO") or "").strip()
+HF_BRANCH = (os.environ.get("HF_BRANCH") or "main").strip() or "main"
+
+# وضع الويبهوك: تيليجرام يصحّي الخدمة النايمة لما تيجي رسالة
+PUBLIC_URL = (os.environ.get("PUBLIC_URL") or "").strip().rstrip("/")
+WEBHOOK_SECRET = (os.environ.get("WEBHOOK_SECRET") or "").strip()
 
 # رقم صاحب البوت. لو مش متظبط، البوت بيفضل ساكت وما بيشغّلش أي حاجة.
 try:
@@ -62,21 +68,22 @@ def say(*parts):
         pass
 
 
-# ================== تخزين السكريبتات على GitHub ==================
+# ================== تخزين السكريبتات على Hugging Face ==================
 
-def gh(method, path, payload=None):
-    """نداء واحد على GitHub Contents API. بيرجع JSON أو None لو مش موجود."""
-    url = "https://api.github.com/repos/%s/contents/%s" % (GH_REPO, path)
-    body = json.dumps(payload).encode("utf-8") if payload is not None else None
-    req = urllib.request.Request(url, data=body, method=method, headers={
-        "Authorization": "Bearer %s" % GH_TOKEN,
-        "Accept": "application/vnd.github+json",
-        "Content-Type": "application/json",
-        "User-Agent": "tg-scripts-bot",
-    })
+HF_API = "https://huggingface.co/api/datasets/%s"
+HF_FILES = "https://huggingface.co/datasets/%s/resolve/%s/%s"
+
+
+def hf_request(url, data=None, headers=None, method=None):
+    """نداء واحد على Hugging Face Hub. بيرجع البايتات أو None لو مش موجود."""
+    hdrs = {"Authorization": "Bearer %s" % HF_TOKEN,
+            "User-Agent": "tg-scripts-bot"}
+    if headers:
+        hdrs.update(headers)
+    req = urllib.request.Request(url, data=data, headers=hdrs, method=method)
     try:
         with urllib.request.urlopen(req, timeout=30) as resp:
-            return json.loads(resp.read().decode("utf-8"))
+            return resp.read()
     except urllib.error.HTTPError as exc:
         if exc.code == 404:
             return None
@@ -84,42 +91,59 @@ def gh(method, path, payload=None):
 
 
 def list_scripts():
-    items = gh("GET", "%s?ref=%s" % (SCRIPTS_DIR, GH_BRANCH)) or []
-    if not isinstance(items, list):
+    raw = hf_request(HF_API % HF_REPO + "/tree/%s?recursive=true" % HF_BRANCH)
+    if not raw:
         return []
-    return sorted(i["name"][:-3] for i in items
-                  if isinstance(i, dict) and i.get("name", "").endswith(".py"))
+    try:
+        items = json.loads(raw.decode("utf-8"))
+    except ValueError:
+        return []
+    prefix = SCRIPTS_DIR + "/"
+    out = []
+    for item in items or []:
+        if not isinstance(item, dict) or item.get("type") != "file":
+            continue
+        path = item.get("path") or ""
+        if path.startswith(prefix) and path.endswith(".py"):
+            out.append(path[len(prefix):-3])
+    return sorted(out)
 
 
 def read_script(name):
-    """بيرجع (الكود، sha) أو (None, None)."""
-    item = gh("GET", "%s/%s.py?ref=%s" % (SCRIPTS_DIR, name, GH_BRANCH))
-    if not item or "content" not in item:
+    """بيرجع (الكود، مسار الملف) أو (None, None)."""
+    path = "%s/%s.py" % (SCRIPTS_DIR, name)
+    raw = hf_request(HF_FILES % (HF_REPO, HF_BRANCH, path))
+    if raw is None:
         return None, None
-    raw = base64.b64decode(item["content"]).decode("utf-8", "replace")
-    return raw, item.get("sha")
+    return raw.decode("utf-8", "replace"), path
+
+
+def commit_files(lines, summary):
+    """كوميت واحد على الداتاسيت (إنشاء/تعديل/حذف)."""
+    body = json.dumps({"key": "header",
+                       "value": {"summary": summary}}).encode("utf-8") + b"\n"
+    for line in lines:
+        body += json.dumps(line).encode("utf-8") + b"\n"
+    hf_request(HF_API % HF_REPO + "/commit/%s" % HF_BRANCH, data=body,
+               headers={"Content-Type": "application/x-ndjson"}, method="POST")
+    return True
 
 
 def write_script(name, code):
     path = "%s/%s.py" % (SCRIPTS_DIR, name)
-    existing = gh("GET", "%s?ref=%s" % (path, GH_BRANCH))
-    payload = {
-        "message": "script: %s" % name,
-        "content": base64.b64encode(code.encode("utf-8")).decode("ascii"),
-        "branch": GH_BRANCH,
-    }
-    if existing and existing.get("sha"):
-        payload["sha"] = existing["sha"]
-    gh("PUT", path, payload)
+    commit_files([{"key": "file",
+                   "value": {"path": path, "encoding": "base64",
+                             "content": base64.b64encode(
+                                 code.encode("utf-8")).decode("ascii")}}],
+                 "script: %s" % name)
 
 
 def delete_script(name):
     path = "%s/%s.py" % (SCRIPTS_DIR, name)
-    existing = gh("GET", "%s?ref=%s" % (path, GH_BRANCH))
-    if not existing:
+    if read_script(name)[0] is None:
         return False
-    gh("DELETE", path, {"message": "delete: %s" % name,
-                        "sha": existing["sha"], "branch": GH_BRANCH})
+    commit_files([{"key": "deletedFile", "value": {"path": path}}],
+                 "delete: %s" % name)
     return True
 
 
@@ -182,26 +206,26 @@ def _interrupt(thread):
 
 def hide_secrets():
     """بنشيل التوكنات من البيئة ومن متغيرات الموديول وقت تشغيل السكريبت."""
-    global TELEGRAM_BOT_TOKEN, GH_TOKEN
+    global TELEGRAM_BOT_TOKEN, HF_TOKEN
     saved = {
         "token": TELEGRAM_BOT_TOKEN,
-        "gh": GH_TOKEN,
+        "hf": HF_TOKEN,
         "env_token": os.environ.pop("TELEGRAM_BOT_TOKEN", None),
-        "env_gh": os.environ.pop("GITHUB_TOKEN", None),
+        "env_hf": os.environ.pop("HF_TOKEN", None),
     }
     TELEGRAM_BOT_TOKEN = ""
-    GH_TOKEN = ""
+    HF_TOKEN = ""
     return saved
 
 
 def restore_secrets(saved):
-    global TELEGRAM_BOT_TOKEN, GH_TOKEN
+    global TELEGRAM_BOT_TOKEN, HF_TOKEN
     TELEGRAM_BOT_TOKEN = saved["token"]
-    GH_TOKEN = saved["gh"]
+    HF_TOKEN = saved["hf"]
     if saved["env_token"] is not None:
         os.environ["TELEGRAM_BOT_TOKEN"] = saved["env_token"]
-    if saved["env_gh"] is not None:
-        os.environ["GITHUB_TOKEN"] = saved["env_gh"]
+    if saved["env_hf"] is not None:
+        os.environ["HF_TOKEN"] = saved["env_hf"]
 
 
 def run_code(name, source):
@@ -346,8 +370,11 @@ def handle(msg):
     chat_id = chat.get("id")
     user_id = user.get("id")
 
-    # مفيش مالك متظبط: البوت ساكت تمامًا
+    # مفيش مالك متظبط: بنسجّل رقم اللي كلّمنا في اللوج وبنسكت
     if not OWNER_ID:
+        say("OWNER_CANDIDATE", user_id, (user.get("username") or "-"))
+        if (msg.get("text") or "").strip().lower().startswith("/start"):
+            return send(chat_id, "البوت لسه بيتظبط. جرّب /start تاني بعد شوية.")
         return
 
     # أي حد غير المالك: تجاهل تام، مفيش أي رد
@@ -385,24 +412,57 @@ def handle(msg):
 # ================== سيرفر صغير عشان Render يفتكرنا شغالين ==================
 
 def start_web_server():
-    from http.server import BaseHTTPRequestHandler, HTTPServer
+    """سيرفر صغير: صفحة صحّة + مسار الويبهوك بتاع تيليجرام."""
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    hook_path = "/tg/%s" % WEBHOOK_SECRET if WEBHOOK_SECRET else "/tg"
 
     class Handler(BaseHTTPRequestHandler):
-        def do_GET(self):
-            body = b"ok"
+        def _ok(self, body=b"ok"):
             self.send_response(200)
             self.send_header("Content-Type", "text/plain; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
 
+        def do_GET(self):
+            self._ok()
+
+        def do_POST(self):
+            if not self.path.startswith(hook_path):
+                self.send_response(404)
+                self.end_headers()
+                return
+            if WEBHOOK_SECRET and self.headers.get(
+                    "X-Telegram-Bot-Api-Secret-Token") != WEBHOOK_SECRET:
+                self.send_response(403)
+                self.end_headers()
+                return
+            try:
+                length = int(self.headers.get("Content-Length") or 0)
+                payload = json.loads(self.rfile.read(length).decode("utf-8"))
+            except Exception:
+                self._ok()
+                return
+            self._ok()  # نرد بسرعة وتيليجرام ما يعيدش
+            msg = payload.get("message")
+            if msg:
+                threading.Thread(target=_safe_handle, args=(msg,), daemon=True).start()
+
         def log_message(self, *args):
             pass
 
     port = int(os.environ.get("PORT") or "10000")
-    server = HTTPServer(("0.0.0.0", port), Handler)
+    server = ThreadingHTTPServer(("0.0.0.0", port), Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    say("web server على البورت", port)
+    say("web server على البورت", port, "| وضع الويبهوك:", bool(PUBLIC_URL and WEBHOOK_SECRET))
+
+
+def _safe_handle(msg):
+    try:
+        handle(msg)
+    except Exception as exc:
+        say("خطأ في رسالة:", exc)
 
 
 def poll_loop():
@@ -436,12 +496,10 @@ def main():
     missing = []
     if not TELEGRAM_BOT_TOKEN:
         missing.append("TELEGRAM_BOT_TOKEN")
-    if not OWNER_ID:
-        missing.append("OWNER_ID")
-    if not GH_TOKEN:
-        missing.append("GITHUB_TOKEN")
-    if not GH_REPO:
-        missing.append("GITHUB_REPO")
+    if not HF_TOKEN:
+        missing.append("HF_TOKEN")
+    if not HF_REPO:
+        missing.append("HF_REPO")
 
     start_web_server()
     if missing:
@@ -449,8 +507,23 @@ def main():
         while True:
             time.sleep(3600)
 
-    say("البوت شغال، صاحب البوت:", OWNER_ID)
-    poll_loop()
+    if PUBLIC_URL and WEBHOOK_SECRET:
+        # وضع الويبهوك: مفيش polling، والخدمة بتصحى لما تيجي رسالة
+        try:
+            api("setWebhook",
+                url="%s/tg/%s" % (PUBLIC_URL, WEBHOOK_SECRET),
+                secret_token=WEBHOOK_SECRET,
+                allowed_updates=["message"])
+            say("الويبهوك متظبط على", PUBLIC_URL)
+        except Exception as exc:
+            say("مش عرفت أظبط الويبهوك، هشتغل polling:", exc)
+            threading.Thread(target=poll_loop, daemon=True).start()
+    else:
+        say("البوت شغال بالـ polling، صاحب البوت:", OWNER_ID)
+        threading.Thread(target=poll_loop, daemon=True).start()
+
+    while True:
+        time.sleep(3600)
 
 
 if __name__ == "__main__":
