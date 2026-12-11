@@ -59,6 +59,14 @@ START_TS = int(time.time())
 LAST = {"name": None, "code": None, "output": ""}
 RUNNING = False
 
+INPUT_WAIT = 180      # أقصى انتظار لرد على سؤال من السكريبت (ثانية)
+MAX_SESSION = 600     # أقصى عمر لجلسة تفاعل واحدة (ثانية)
+ASK_MARK = "__TG_ASK__"
+
+SESSION = {"active": False, "waiting": False, "chat_id": None,
+           "answer": None, "event": None, "started": 0.0,
+           "proc": None, "deadline": 0.0, "killed": None}
+
 
 def say(*parts):
     """طباعة في لوج Render."""
@@ -228,39 +236,130 @@ def restore_secrets(saved):
         os.environ["HF_TOKEN"] = saved["env_hf"]
 
 
-def run_code(name, source):
-    """يشغّل السكريبت جوه البوت في ثريد، بمخرجات مقصوصة ووقت محدد."""
-    out_buf = io.StringIO()
-    err_buf = io.StringIO()
-    state = {"code": 0}
-    namespace = {"__name__": "__main__", "__file__": "%s.py" % name,
-                 "__builtins__": builtins}
+BOOTSTRAP = r"""# -*- coding: utf-8 -*-
+import builtins, sys
 
-    def worker():
-        try:
-            exec(compile(source, "%s.py" % name, "exec"), namespace)
-        except SystemExit as exc:
-            state["code"] = exc.code if isinstance(exc.code, int) else 0
-        except BaseException:
-            traceback.print_exc(file=err_buf)
-            state["code"] = 1
+def _ask(prompt=""):
+    if prompt:
+        sys.stdout.write(str(prompt))
+        sys.stdout.flush()
+    sys.stdout.write("\n__TG_ASK__\n")
+    sys.stdout.flush()
+    line = sys.stdin.readline()
+    if not line:
+        raise EOFError("مفيش رد على السؤال")
+    return line.rstrip("\n")
 
-    thread = threading.Thread(target=worker, daemon=True)
-    old_out, old_err = sys.stdout, sys.stderr
-    sys.stdout, sys.stderr = out_buf, err_buf
-    timed_out = False
+builtins.input = _ask
+
+target = sys.argv[1]
+with open(target, "r", encoding="utf-8") as fh:
+    source = fh.read()
+ns = {"__name__": "__main__", "__file__": target}
+exec(compile(source, target, "exec"), ns)
+"""
+
+
+def _watch(proc):
+    """يقتل العملية لو عدّى الوقت، وبيتمدد طول ما هو مستني رد."""
+    while proc.poll() is None:
+        if SESSION.get("waiting"):
+            SESSION["deadline"] = time.time() + TIMEOUT
+        elif time.time() > SESSION.get("deadline", 0):
+            SESSION["killed"] = "timeout"
+            try:
+                proc.kill()
+            except Exception:
+                pass
+            return
+        time.sleep(0.2)
+
+
+def run_code(name, source, chat_id=None):
+    """يشغّل السكريبت في عملية منفصلة: مخرجاته مقصوصة، وinput بيترد من الشات."""
+    import shutil
+    import subprocess
+    import tempfile
+
+    tmpdir = tempfile.mkdtemp(prefix="tgscript_")
+    script_path = os.path.join(tmpdir, "script.py")
+    boot_path = os.path.join(tmpdir, "boot.py")
+    with io.open(script_path, "w", encoding="utf-8") as fh:
+        fh.write(source)
+    with io.open(boot_path, "w", encoding="utf-8") as fh:
+        fh.write(BOOTSTRAP)
+
+    env = {k: v for k, v in os.environ.items()
+           if k not in ("TELEGRAM_BOT_TOKEN", "HF_TOKEN", "WEBHOOK_SECRET")}
+    env["PYTHONIOENCODING"] = "utf-8"
+    env["PYTHONUNBUFFERED"] = "1"
+
+    proc = subprocess.Popen(
+        [sys.executable, "-u", boot_path, script_path],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT, text=True, bufsize=1,
+        env=env, cwd=tmpdir)
+    SESSION["proc"] = proc
+    SESSION["deadline"] = time.time() + TIMEOUT
+    SESSION["killed"] = None
+    threading.Thread(target=_watch, args=(proc,), daemon=True).start()
+
+    chunks = []
     try:
-        thread.start()
-        thread.join(TIMEOUT)
-        if thread.is_alive():
-            timed_out = True
-            _interrupt(thread)
-            thread.join(2)
+        while True:
+            line = proc.stdout.readline()
+            if not line:
+                break
+            if line.strip() == ASK_MARK:
+                prompt = "".join(chunks).strip()
+                del chunks[:]
+                if prompt:
+                    send(chat_id, prompt)
+                else:
+                    send(chat_id, "السكريبت بيسأل (مفيش نص):")
+                ev = threading.Event()
+                SESSION["event"] = ev
+                SESSION["answer"] = None
+                SESSION["waiting"] = True
+                got = ev.wait(INPUT_WAIT)
+                SESSION["waiting"] = False
+                SESSION["event"] = None
+                ans = SESSION.get("answer") if got else None
+                SESSION["answer"] = None
+                if ans is None:
+                    SESSION["killed"] = "cancelled" if got else "input_timeout"
+                    try:
+                        proc.kill()
+                    except Exception:
+                        pass
+                    break
+                try:
+                    proc.stdin.write(ans + "\n")
+                    proc.stdin.flush()
+                except Exception:
+                    break
+                SESSION["deadline"] = time.time() + TIMEOUT
+                continue
+            chunks.append(line)
     finally:
-        sys.stdout, sys.stderr = old_out, old_err
+        try:
+            proc.stdin.close()
+        except Exception:
+            pass
+        rc = proc.wait(timeout=5)
+        SESSION["proc"] = None
+        shutil.rmtree(tmpdir, ignore_errors=True)
 
-    code = "timeout" if timed_out else state["code"]
-    return code, out_buf.getvalue(), err_buf.getvalue()
+    killed = SESSION.get("killed")
+    if killed == "timeout":
+        code = "timeout"
+    elif killed == "cancelled":
+        code = "cancelled"
+    elif killed == "input_timeout":
+        code = "input_timeout"
+    else:
+        code = 0 if rc == 0 else rc
+    return code, "".join(chunks), ""
 
 
 # ================== الأوامر ==================
@@ -268,6 +367,8 @@ def run_code(name, source):
 def cmd_help(chat_id):
     send(chat_id, "ابعت ملف .py وهشغّله على طول وارجّعلك النتيجة.\n"
                   "لو عايز تحفظه: ابعت الملف والكابشن فيه الاسم.\n"
+                  "لو السكريبت سأل (input) هيسألك هنا، ابعت الرد عادي.\n"
+                  "/cancel يوقف التشغيل.\n"
                   "/save اسم + الكود تحته\n"
                   "/list  /run اسم  /del اسم  /last")
 
@@ -314,12 +415,21 @@ def cmd_document(chat_id, doc, caption):
 
 def run_source(chat_id, name, source):
     """يشغّل كود جاهز ويبعت النتيجة بنفس شكل /run."""
+    global RUNNING
+    if RUNNING:
+        return send(chat_id, "فيه سكريبت شغال دلوقتي. استنى يخلص أو ابعت /cancel.")
+    RUNNING = True
+    SESSION.update({"active": True, "waiting": False, "chat_id": chat_id,
+                    "answer": None, "event": None, "started": time.time(),
+                    "killed": None})
     started = time.time()
-    saved = hide_secrets()
     try:
-        code, stdout, stderr = run_code(name, source)
+        code, stdout, stderr = run_code(name, source, chat_id)
     finally:
-        restore_secrets(saved)
+        SESSION.update({"active": False, "waiting": False, "event": None,
+                        "answer": None, "chat_id": None, "proc": None,
+                        "started": 0.0})
+        RUNNING = False
     secs = round(time.time() - started, 1)
 
     body = cap("\n".join(p.strip() for p in (stdout, stderr) if p.strip()))
@@ -328,6 +438,11 @@ def run_source(chat_id, name, source):
     if code == "timeout":
         send(chat_id, "وقف بعد %d ثانية (timeout)%s"
              % (TIMEOUT, "\n" + body if body else ""))
+    elif code == "input_timeout":
+        send(chat_id, "مفيش رد على السؤال بعد %d ثانية، قفلت التشغيل.%s"
+             % (INPUT_WAIT, "\n" + body if body else ""))
+    elif code == "cancelled":
+        send(chat_id, "اتلغى.%s" % ("\n" + body if body else ""))
     elif code == 0:
         if body:
             send(chat_id, "تم (%sث)\n%s" % (secs, body))
@@ -336,6 +451,24 @@ def run_source(chat_id, name, source):
     else:
         send(chat_id, "غلط، كود %s (%sث)\n%s"
              % (code, secs, body if body else "مفيش تفاصيل"))
+
+
+def cancel_run(chat_id):
+    """يلغي تشغيل شغال أو سؤال مستني رد."""
+    if not RUNNING:
+        return send(chat_id, "مفيش حاجة شغالة.")
+    ev = SESSION.get("event")
+    if ev is not None:
+        SESSION["answer"] = None
+        ev.set()
+    proc = SESSION.get("proc")
+    if proc is not None:
+        try:
+            proc.kill()
+        except Exception:
+            pass
+    SESSION["killed"] = "cancelled"
+    send(chat_id, "بوّقف.")
 
 
 def cmd_run(chat_id, rest):
@@ -387,11 +520,25 @@ def handle(msg):
     if user_id != OWNER_ID:
         return
 
+    text = (msg.get("text") or "").strip()
+
+    # فيه سؤال من السكريبت مستني رد: الرسالة دي هي الإجابة
+    if SESSION["active"] and SESSION["waiting"] and chat_id == SESSION["chat_id"]:
+        low = text.lower()
+        if low in ("/cancel", "/stop", "الغاء", "إلغاء", "الغي"):
+            return cancel_run(chat_id)
+        if not text:
+            return send(chat_id, "مستني رد على السؤال. ابعت /cancel لو عايز تلغي.")
+        SESSION["answer"] = text
+        ev = SESSION.get("event")
+        if ev is not None:
+            ev.set()
+        return
+
     doc = msg.get("document")
     if doc:
         return cmd_document(chat_id, doc, msg.get("caption") or "")
 
-    text = (msg.get("text") or "").strip()
     if not text.startswith("/"):
         return send(chat_id, "ابعت ملف .py أو /save اسم والكود تحته. /help")
 
@@ -411,6 +558,8 @@ def handle(msg):
         cmd_del(chat_id, rest)
     elif cmd == "/last":
         cmd_last(chat_id)
+    elif cmd in ("/cancel", "/stop"):
+        cancel_run(chat_id)
     else:
         send(chat_id, "مش فاهم. /help")
 
