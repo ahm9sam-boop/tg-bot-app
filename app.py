@@ -1635,8 +1635,6 @@ def gate_admin_cancel(chat_id):
     return False
 
 # ================== قسم المنصة: أول استخدام مجاني وبعدها ٥٠ جنيه ==================
-# ⚠️ رقم المحفظة تحت ده placeholder — بنستبدله بالرقم الحقيقي.
-PAY_WALLET = "01XXXXXXXXX"
 PAY_AMOUNT = "٥٠ جنيه"
 PAY_SECTION = "platform"
 PAY_TRIAL_MINUTES = 30   # أول استخدام مجاني: الجلسة الأولى بتفضل مفتوحة المدة دي
@@ -1716,15 +1714,13 @@ def pay_card():
     return ("\U0001F4B3 <b>قسم المنصة</b>\n"
             "الاستخدام الأول كان مجاني.\n"
             "القسم ده بيفتح مرة واحدة بـ %s.\n"
-            "حوّل على المحفظة: <code>%s</code>\n"
-            "وبعدها كلّم الأدمن وهو يفتحه لك."
-            % (PAY_AMOUNT, html.escape(PAY_WALLET)))
+            "كلّم الأدمن وهو يظبط معاك الدفع ويفتحه لك."
+            % PAY_AMOUNT)
 
 
 def pay_dm_url():
     """لينك بيفتح شات الأدمن برسالة جاهزة."""
-    text = ("السلام عليكم، عايز أشترك في قسم المنصة بـ %s. "
-            "حوّلت على المحفظة ومستني يفتح." % PAY_AMOUNT)
+    text = "السلام عليكم، عايز أشترك في قسم المنصة بـ %s." % PAY_AMOUNT
     return "%s?text=%s" % (CONTACT_URL, urllib.parse.quote(text, safe=""))
 
 
