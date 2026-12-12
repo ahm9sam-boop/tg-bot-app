@@ -1085,8 +1085,6 @@ MENU = [
 ]
 
 BACK_BUTTON = {"text": "\u2b05 رجوع", "callback_data": "back:home"}
-WELCOME_BUTTON = {"text": "\U0001F4C2 الأقسام", "callback_data": "menu:home"}
-BACK_WELCOME_BUTTON = {"text": "\u2b05 رجوع", "callback_data": "back:welcome"}
 ALL_BUTTON = {"text": "\U0001F4DA كل السكريبتات", "callback_data": "all:0"}
 NO_SCRIPTS_BUTTON = {"text": "مفيش سكريبتات هنا لسه", "callback_data": "noop"}
 
@@ -1132,11 +1130,6 @@ def two_per_row(buttons):
     return rows
 
 
-def welcome_keyboard():
-    """صفحة الترحيب: زرار واحد بس بيفتح الأقسام."""
-    return {"inline_keyboard": [[WELCOME_BUTTON]]}
-
-
 def home_keyboard():
     """قائمة الأقسام: الأقسام، كل السكريبتات، تواصل، إضافة، ورجوع للترحيب."""
     rows = [[{"text": section["label"], "callback_data": "sec:" + section["key"]}]
@@ -1144,7 +1137,6 @@ def home_keyboard():
     rows.append([ALL_BUTTON])
     rows.append([CONTACT_BUTTON])
     rows.append([ADD_BUTTON])
-    rows.append([BACK_WELCOME_BUTTON])
     return {"inline_keyboard": rows}
 
 
@@ -2166,10 +2158,6 @@ def handle_callback(cb):
         if item is None:
             return
         return show(operator_keyboard(item))
-    if data == "menu:home":
-        return show(home_keyboard())
-    if data == "back:welcome":
-        return show(welcome_keyboard())
     if data.startswith("back:"):
         return show(home_keyboard())
     if data.startswith("all:"):
@@ -2288,11 +2276,11 @@ def handle(msg):
         photo = start_photo()
         if photo:
             try:
-                send_photo(chat_id, photo, start_card(), welcome_keyboard())
+                send_photo(chat_id, photo, start_card(), home_keyboard())
                 return
             except Exception as exc:
                 say("sendPhoto:", exc)
-        send(chat_id, start_card(), keyboard=welcome_keyboard(), markdown_html=True)
+        send(chat_id, start_card(), keyboard=home_keyboard(), markdown_html=True)
     elif cmd == "/help":
         cmd_help(chat_id)
     elif cmd == "/list":
