@@ -1384,6 +1384,17 @@ def cap(text):
     return text
 
 
+# ================== البث الحيّ للمخرجات ==================
+
+LIVE_INTERVAL = 3.0    # أقل مدة بين تحديثين للرسالة الواحدة (ثانية)
+LIVE_LINES = 12        # آخر كام سطر يظهروا في رسالة التحديث
+LIVE_CHARS = 2800      # أقصى عدد حروف في رسالة التحديث
+LIVE_LOCK = threading.Lock()
+LIVE = {"active": False, "call": None, "chat_id": None, "msg_id": None,
+        "last": "", "at": 0.0, "lines": [], "cur": [], "overwrite": False,
+        "thread": None}
+
+
 def script_label(name):
     """ايموجي ثابت لكل سكريبت + اسم مقصوص عشان الأزرار تبقى قد بعض."""
     emoji = SCRIPT_EMOJIS[sum(ord(ch) for ch in name) % len(SCRIPT_EMOJIS)]
@@ -1443,6 +1454,127 @@ def answer_keyboard(prompt):
     return {"inline_keyboard": rows}
 
 
+def live_push(text):
+    """بنجمع اللي السكريبت طبعه. \r معناها السطر بيتكتب من الأول (شريط تقدم)."""
+    if not text:
+        return
+    with LIVE_LOCK:
+        for char in text:
+            if char == "\n":
+                line = "".join(LIVE["cur"]).rstrip()
+                LIVE["cur"] = []
+                if LIVE["overwrite"]:
+                    LIVE["overwrite"] = False
+                else:
+                    LIVE["lines"].append(line)
+            elif char == "\r":
+                line = "".join(LIVE["cur"]).rstrip()
+                LIVE["cur"] = []
+                if line:
+                    LIVE["lines"].append(line)
+                    LIVE["overwrite"] = True
+            else:
+                if LIVE["overwrite"]:
+                    LIVE["overwrite"] = False
+                    if LIVE["lines"]:
+                        LIVE["lines"].pop()
+                LIVE["cur"].append(char)
+        if len(LIVE["lines"]) > 200:
+            del LIVE["lines"][:-200]
+
+
+def live_body():
+    """آخر الكلام اللي هيتحط في رسالة التحديث."""
+    with LIVE_LOCK:
+        lines = list(LIVE["lines"])
+        tail = "".join(LIVE["cur"]).rstrip()
+    if tail:
+        lines.append(tail)
+    lines = [line for line in lines if line.strip()][-LIVE_LINES:]
+    body = "\n".join(lines)
+    if len(body) > LIVE_CHARS:
+        body = "…" + body[-LIVE_CHARS:]
+    return "⏳ شغّال…\n\n" + body if body else "⏳ شغّال…"
+
+
+def clean_output(text):
+    """\r معناها السطر اتكتب من الأول، فبناخد آخر نسخة منه في النتيجة النهائية."""
+    out = []
+    for line in (text or "").replace("\r\n", "\n").split("\n"):
+        if "\r" in line:
+            parts = [piece for piece in line.split("\r") if piece.strip()]
+            line = parts[-1] if parts else ""
+        out.append(line)
+    return "\n".join(out)
+
+
+def live_tick(force=False):
+    """تحديث الرسالة، مرة كل LIVE_INTERVAL ثانية بحد أقصى، ولو الكلام اتغيّر بس."""
+    if not LIVE["active"]:
+        return
+    body = live_body()
+    if body == LIVE["last"]:
+        return
+    if not force and time.time() - LIVE["at"] < LIVE_INTERVAL:
+        return
+    LIVE["at"] = time.time()
+    try:
+        if not LIVE["msg_id"]:
+            result = LIVE["call"]("sendMessage",
+                                  {"chat_id": LIVE["chat_id"], "text": body,
+                                   "disable_web_page_preview": True})
+            LIVE["msg_id"] = (result or {}).get("message_id")
+        else:
+            LIVE["call"]("editMessageText",
+                         {"chat_id": LIVE["chat_id"], "message_id": LIVE["msg_id"],
+                          "text": body, "disable_web_page_preview": True})
+        LIVE["last"] = body
+    except Exception:
+        pass
+
+
+def live_loop():
+    while LIVE["active"]:
+        time.sleep(0.5)
+        try:
+            live_tick()
+        except Exception:
+            pass
+
+
+def live_start(call, chat_id):
+    """رسالة واحدة بتتعدّل أول بأول، وبالآخر بتتمسح وبتيجي رسالة النتيجة."""
+    LIVE.update({"active": True, "call": call, "chat_id": chat_id,
+                 "msg_id": None, "last": "", "at": 0.0,
+                 "lines": [], "cur": [], "overwrite": False})
+    try:
+        result = call("sendMessage", {"chat_id": chat_id, "text": "⏳ شغّال…",
+                                      "disable_web_page_preview": True})
+        LIVE["msg_id"] = (result or {}).get("message_id")
+        LIVE["last"] = "⏳ شغّال…"
+        LIVE["at"] = time.time()
+    except Exception:
+        pass
+    thread = threading.Thread(target=live_loop, daemon=True)
+    LIVE["thread"] = thread
+    thread.start()
+
+
+def live_stop():
+    """بنمسح رسالة التحديث، وبعدها بتيجي رسالة النتيجة النهائية زي الأول."""
+    LIVE["active"] = False
+    thread = LIVE["thread"]
+    if thread is not None:
+        thread.join(timeout=1.5)
+    chat_id, msg_id, call = LIVE["chat_id"], LIVE["msg_id"], LIVE["call"]
+    LIVE.update({"msg_id": None, "thread": None, "call": None, "chat_id": None})
+    if msg_id and call:
+        try:
+            call("deleteMessage", {"chat_id": chat_id, "message_id": msg_id})
+        except Exception:
+            pass
+
+
 class Cancelled(Exception):
     pass
 
@@ -1460,6 +1592,7 @@ class Tee(io.TextIOBase):
             return 0
         with self.lock:
             self.buffer += text
+        live_push(text)
         if self.original is not None:
             try:
                 self.original.write(text)
@@ -1529,6 +1662,7 @@ class Runner(object):
         started = time.time()
         status = None
         code = 0
+        live_start(lambda method, params: self.telegram.call(method, **params), chat_id)
         try:
             _install_stand_ins()
             old_stdout, old_stdin, old_input = sys.stdout, sys.stdin, builtins.input
@@ -1554,8 +1688,9 @@ class Runner(object):
                             "answer": None, "chat_id": None})
             RUNNING = False
 
+        live_stop()
         secs = round(time.time() - started, 1)
-        body = cap((self.tee.take() + ("\n" + status if status else "")).strip())
+        body = cap(clean_output(self.tee.take() + ("\n" + status if status else "")).strip())
         LAST.update({"name": name, "code": code, "output": body})
 
         if code == "cancelled":
