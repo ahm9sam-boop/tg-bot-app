@@ -12,6 +12,7 @@
 
 import base64
 import builtins
+import html
 import ctypes
 import io
 import json
@@ -1347,7 +1348,7 @@ class Telegram(object):
             raise RuntimeError("Telegram %s: %s" % (method, payload.get("description")))
         return payload.get("result")
 
-    def send(self, chat_id, text, keyboard=None):
+    def send(self, chat_id, text, keyboard=None, markdown_html=False):
         if not chat_id:
             return
         text = (text or "").strip("\n")
@@ -1357,6 +1358,8 @@ class Telegram(object):
             chunk, text = text[:MAX_MESSAGE], text[MAX_MESSAGE:]
             params = {"chat_id": chat_id, "text": chunk,
                       "disable_web_page_preview": True}
+            if markdown_html:
+                params["parse_mode"] = "HTML"
             if keyboard:
                 params["reply_markup"] = keyboard
                 keyboard = None
@@ -1552,6 +1555,89 @@ def answer_keyboard(prompt):
     if row:
         rows.append(row)
     return {"inline_keyboard": rows}
+
+
+def script_emoji(name):
+    """ايموجي ثابت لكل سكريبت، ومش بيتكرر لو الإسمين طلعوا نفس الإيموجي."""
+    fixed = {"kero": "\U0001F4D5", "Tofas": "\U0001F680", "gemini": "\U0001F9E0"}
+    if name in fixed:
+        return fixed[name]
+    return SCRIPT_EMOJIS[sum(ord(ch) for ch in name) % len(SCRIPT_EMOJIS)]
+
+
+def start_card():
+    """كارت /start: عنوان، سطر واحد، لستة السكريبتات، وبعدها الأزرار."""
+    names = list_scripts()
+    lines = ["🤖 <b>بوت سكريبتاتي</b>",
+             "بشغّل سكريبتات بايثون اللي تبعتهم، وبوريك النتيجة هنا."]
+    if names:
+        lines.append("")
+        lines.append("<b>السكريبتات</b>")
+        for name in names[:10]:
+            lines.append("%s %s" % (script_emoji(name), html.escape(name)))
+        lines.append("")
+        lines.append("دوس على اللي عايزه تحت 👇")
+    else:
+        lines.append("")
+        lines.append("مفيش سكريبتات لسه. ابعت ملف .py وحط الاسم في الكابشن.")
+    return "\n".join(lines)
+
+
+def result_card(name, code, secs, body):
+    """كارت النتيجة: ✅/❌، الاسم، المدة، والمخرجات في بلوك مونوسبيس."""
+    ok = code == 0
+    head = "%s <b>%s</b> — %sث" % ("✅" if ok else "❌", html.escape(name), secs)
+    if code == "timeout":
+        head += "\n⏱ وقف بعد %d ثانية" % TIMEOUT
+    elif code == "input_timeout":
+        head += "\n⏱ مفيش رد على السؤال"
+    elif code == "cancelled":
+        head += "\n🛑 اتلغى"
+    elif not ok:
+        head += "\nكود %s" % html.escape(str(code))
+    if body:
+        return head + "\n<pre>" + html.escape(body[:3200]) + "</pre>"
+    return head + "\n<i>مفيش مخرجات</i>"
+
+
+def result_keyboard(name):
+    """زرارين تحت النتيجة: تشغيل تاني، ومسح السكريبت."""
+    return {"inline_keyboard": [[
+        {"text": "🔁 تاني", "callback_data": "run:" + name[:56]},
+        {"text": "🗑 مسح", "callback_data": "del:" + name[:56]}]]}
+
+
+MAX_BUTTONS = 30   # أقصى عدد أزرار في الكيبورد
+
+
+ADD_BUTTON = {"text": "\u2795 \u0625\u0636\u0627\u0641\u0629 \u0633\u0643\u0631\u0628\u062a", "callback_data": "add"}
+PAGE_SIZE = 8   # عدد السكريبتات في كل صفحة
+SCRIPT_EMOJIS = ["\U0001F4D8", "\U0001F4D7", "\U0001F4D9", "\U0001F4D5",
+                 "\U0001F4D2", "\U0001F4D3", "\U0001F9E9", "\u2699\ufe0f",
+                 "\U0001F3AF", "\U0001F680"]
+LABEL_MAX = 14
+
+
+def react(telegram, chat_id, message_id, emoji):
+    """ريأكشن 👀 / ✅ / ❌ على رسالة، عن طريق تيليجرام."""
+    if not message_id:
+        return
+    try:
+        telegram.call("setMessageReaction", chat_id=chat_id, message_id=message_id,
+                      reaction=[{"type": "emoji", "emoji": emoji}])
+    except Exception as exc:
+        log(str(exc))
+
+
+# ================== البث الحيّ للمخرجات ==================
+
+LIVE_INTERVAL = 3.0    # أقل مدة بين تحديثين للرسالة الواحدة (ثانية)
+LIVE_LINES = 12        # آخر كام سطر يظهروا في رسالة التحديث
+LIVE_CHARS = 2800      # أقصى عدد حروف في رسالة التحديث
+LIVE_LOCK = threading.Lock()
+LIVE = {"active": False, "call": None, "chat_id": None, "msg_id": None,
+        "last": "", "at": 0.0, "lines": [], "cur": [], "overwrite": False,
+        "thread": None}
 
 
 def live_push(text):
@@ -1793,16 +1879,12 @@ class Runner(object):
         body = cap(clean_output(self.tee.take() + ("\n" + status if status else "")).strip())
         LAST.update({"name": name, "code": code, "output": body})
 
-        if code == "cancelled":
-            self.telegram.send(chat_id, "اتلغى.%s" % ("\n" + body if body else ""))
-        elif code == 0:
-            if body:
-                self.telegram.send(chat_id, "تم (%sث)\n%s" % (secs, body))
-            else:
-                self.telegram.send(chat_id, "تم (%sث)، مفيش مخرجات" % secs)
-        else:
-            self.telegram.send(chat_id, "غلط، كود %s (%sث)\n%s"
-                               % (code, secs, body if body else "مفيش تفاصيل"))
+        react_msg = SESSION.get("react_msg")
+        SESSION["react_msg"] = None
+        if react_msg:
+            react(self.telegram, react_msg[0], react_msg[1], "✅" if code == 0 else "❌")
+        self.telegram.send(chat_id, result_card(name, code, secs, body),
+                           keyboard=result_keyboard(name), markdown_html=True)
 
     def start(self, chat_id, name, source):
         self.cancelled.clear()
@@ -1878,6 +1960,8 @@ def cmd_run(telegram, runner, chat_id, rest):
     source, _path = read_script(name)
     if source is None:
         return telegram.send(chat_id, "مفيش سكريبت اسمه %s. /list" % name)
+    react(telegram, chat_id, message.get("message_id"), "👀")
+    SESSION["react_msg"] = (chat_id, message.get("message_id"))
     runner.start(chat_id, name, source)
 
 
@@ -1951,7 +2035,10 @@ def handle(telegram, runner, owner, msg):
     cmd = cmd.split("@")[0].lower()
     rest = rest.strip()
 
-    if cmd in ("/start", "/help"):
+    if cmd == "/start":
+        return telegram.send(chat_id, start_card(), keyboard=scripts_keyboard(),
+                             markdown_html=True)
+    if cmd == "/help":
         cmd_help(telegram, chat_id)
     elif cmd == "/list":
         cmd_list(telegram, chat_id)
@@ -2001,6 +2088,14 @@ def handle_callback(telegram, runner, owner, cb):
             except Exception as exc:
                 log("editMessageReplyMarkup:", exc)
         return telegram.send(chat_id, "عندك %d سكريبت." % len(list_scripts()), keyboard=kb)
+    if data.startswith("del:"):
+        name = clean_name(data[4:])
+        if not name:
+            return telegram.send(chat_id, "اسم السكريبت مش صح.")
+        if delete_script(name):
+            return telegram.send(chat_id, "🗑 اتشال: <b>%s</b>" % html.escape(name),
+                                 keyboard=scripts_keyboard(), markdown_html=True)
+        return telegram.send(chat_id, "مفيش سكريبت اسمه %s." % html.escape(name))
     if data == "add":
         return telegram.send(chat_id,
                              "ابعت ملف .py هنا، وحط الاسم في الكابشن.\n"
