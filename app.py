@@ -1011,7 +1011,7 @@ def result_card(name, code, secs, body):
     elif not ok:
         head += "\nكود %s" % html.escape(str(code))
     if body:
-        return head + "\n<pre>" + html.escape(body[:3200]) + "</pre>"
+        return head + "\n<pre>" + html.escape(strip_ansi(body[:3200])) + "</pre>"
     return head + "\n<i>مفيش مخرجات</i>"
 
 
@@ -1155,74 +1155,90 @@ def cap(text):
 
 # ================== البث الحيّ للمخرجات ==================
 
-LIVE_INTERVAL = 3.0    # أقل مدة بين تحديثين للرسالة الواحدة (ثانية)
-LIVE_LINES = 12        # آخر كام سطر يظهروا في رسالة التحديث
-LIVE_CHARS = 2800      # أقصى عدد حروف في رسالة التحديث
+LIVE_INTERVAL = 2.0    # أقل مدة بين تحديثين لرسالة التقدم (ثانية)
+LIVE_LINES = 3         # آخر كام سطر جزئي يظهر في رسالة التقدم
+LIVE_CHARS = 2800      # أقصى عدد حروف في رسالة التقدم
+LIVE_BATCH = 10        # لو الكلام كتير، بنجمع كذا سطر في رسالة
 LIVE_LOCK = threading.Lock()
 LIVE = {"active": False, "call": None, "chat_id": None, "msg_id": None,
-        "last": "", "at": 0.0, "lines": [], "cur": [], "overwrite": False,
-        "thread": None}
+        "last": "", "at": 0.0, "partial": [], "redraw": "",
+        "queue": [], "thread": None}
+
+
+ANSI_RE = re.compile(
+    r"\x1b\[[0-9;?]*[ -/]*[@-~]"                 # SGR وأوامر الشاشة
+    r"|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)"   # OSC
+    r"|\x1b[@-Z\\-_]"                          # أوامر بحرف واحد
+)
+
+
+def strip_ansi(text):
+    """بنشيل أكواد الألوان والتحكم، ونسيب الرسم نفسه."""
+    if not text:
+        return text
+    return ANSI_RE.sub("", text)
 
 
 def live_push(text):
-    """بنجمع اللي السكريبت طبعه. \r معناها السطر بيتكتب من الأول (شريط تقدم)."""
+    """كل سطر بيخلص بيتبعت لوحده، والسطر اللي بيتكتب من أول جديد بيتعدّل مكانه."""
     if not text:
         return
+    text = strip_ansi(text)
     with LIVE_LOCK:
         for char in text:
             if char == "\n":
-                line = "".join(LIVE["cur"]).rstrip()
-                LIVE["cur"] = []
-                if LIVE["overwrite"]:
-                    LIVE["overwrite"] = False
-                else:
-                    LIVE["lines"].append(line)
+                line = "".join(LIVE["partial"]).rstrip()
+                LIVE["partial"] = []
+                LIVE["redraw"] = ""
+                if line.strip():
+                    LIVE["queue"].append(line)
             elif char == "\r":
-                line = "".join(LIVE["cur"]).rstrip()
-                LIVE["cur"] = []
-                if line:
-                    LIVE["lines"].append(line)
-                    LIVE["overwrite"] = True
+                line = "".join(LIVE["partial"]).rstrip()
+                LIVE["partial"] = []
+                if line.strip():
+                    LIVE["redraw"] = line
             else:
-                if LIVE["overwrite"]:
-                    LIVE["overwrite"] = False
-                    if LIVE["lines"]:
-                        LIVE["lines"].pop()
-                LIVE["cur"].append(char)
-        if len(LIVE["lines"]) > 200:
-            del LIVE["lines"][:-200]
+                LIVE["partial"].append(char)
 
 
-def live_body():
-    """آخر الكلام اللي هيتحط في رسالة التحديث."""
+def live_progress_text():
+    """نص رسالة التقدم: السطر اللي بيتكتب دلوقتي أو شريط التقدم."""
     with LIVE_LOCK:
-        lines = list(LIVE["lines"])
-        tail = "".join(LIVE["cur"]).rstrip()
-    if tail:
-        lines.append(tail)
-    lines = [line for line in lines if line.strip()][-LIVE_LINES:]
+        tail = "".join(LIVE["partial"]).rstrip()
+        redraw = LIVE["redraw"]
+    lines = [line for line in (redraw, tail) if line.strip()][-LIVE_LINES:]
     body = "\n".join(lines)
     if len(body) > LIVE_CHARS:
         body = "…" + body[-LIVE_CHARS:]
     return "⏳ شغّال…\n\n" + body if body else "⏳ شغّال…"
 
 
-def clean_output(text):
-    """\r معناها السطر اتكتب من الأول، فبناخد آخر نسخة منه في النتيجة النهائية."""
-    out = []
-    for line in (text or "").replace("\r\n", "\n").split("\n"):
-        if "\r" in line:
-            parts = [piece for piece in line.split("\r") if piece.strip()]
-            line = parts[-1] if parts else ""
-        out.append(line)
-    return "\n".join(out)
+def live_send_chunk(text):
+    """بنبعت سطر (أو كام سطر) كرسالة لوحدها."""
+    try:
+        LIVE["call"]("sendMessage", {"chat_id": LIVE["chat_id"],
+                                     "text": text[:3800],
+                                     "disable_web_page_preview": True})
+    except Exception:
+        pass
 
 
 def live_tick(force=False):
-    """تحديث الرسالة، مرة كل LIVE_INTERVAL ثانية بحد أقصى، ولو الكلام اتغيّر بس."""
+    """بعت الأسطر الجديدة، وعدّل رسالة التقدم للسطر اللي بيتكتب دلوقتي."""
     if not LIVE["active"]:
         return
-    body = live_body()
+    with LIVE_LOCK:
+        pending = LIVE["queue"]
+        if pending:
+            take = len(pending) if len(pending) > 25 else 1
+            batch = pending[:min(take, LIVE_BATCH)]
+            del pending[:len(batch)]
+        else:
+            batch = []
+    if batch:
+        live_send_chunk("\n".join(batch))
+        return
+    body = live_progress_text()
     if body == LIVE["last"]:
         return
     if not force and time.time() - LIVE["at"] < LIVE_INTERVAL:
@@ -1253,10 +1269,10 @@ def live_loop():
 
 
 def live_start(call, chat_id):
-    """رسالة واحدة بتتعدّل أول بأول، وبالآخر بتتمسح وبتيجي رسالة النتيجة."""
+    """رسالة تقدم واحدة بتتعدّل، وكل سطر جديد بيتبعت لوحده."""
     LIVE.update({"active": True, "call": call, "chat_id": chat_id,
-                 "msg_id": None, "last": "", "at": 0.0,
-                 "lines": [], "cur": [], "overwrite": False})
+                 "msg_id": None, "last": "", "at": 0.0, "partial": [],
+                 "redraw": "", "queue": []})
     try:
         result = call("sendMessage", {"chat_id": chat_id, "text": "⏳ شغّال…",
                                       "disable_web_page_preview": True})
@@ -1271,7 +1287,16 @@ def live_start(call, chat_id):
 
 
 def live_stop():
-    """بنمسح رسالة التحديث، وبعدها بتيجي رسالة النتيجة النهائية زي الأول."""
+    """بنبعت اللي فاضل، ونمسح رسالة التقدم، وبعدها بتيجي رسالة النتيجة."""
+    with LIVE_LOCK:
+        leftover = [line for line in LIVE["queue"] if line.strip()]
+        partial = "".join(LIVE["partial"]).rstrip()
+        LIVE["queue"] = []
+        LIVE["partial"] = []
+    if partial.strip():
+        leftover.append(partial)
+    for line in leftover:
+        live_send_chunk(line)
     LIVE["active"] = False
     thread = LIVE["thread"]
     if thread is not None:
@@ -1283,6 +1308,17 @@ def live_stop():
             call("deleteMessage", {"chat_id": chat_id, "message_id": msg_id})
         except Exception:
             pass
+
+
+def clean_output(text):
+    """\r معناها السطر اتكتب من الأول، فبناخد آخر نسخة منه في النتيجة النهائية."""
+    out = []
+    for line in strip_ansi(text or "").replace("\r\n", "\n").split("\n"):
+        if "\r" in line:
+            parts = [piece for piece in line.split("\r") if piece.strip()]
+            line = parts[-1] if parts else ""
+        out.append(line)
+    return "\n".join(out)
 
 
 def stream_output(stream):
