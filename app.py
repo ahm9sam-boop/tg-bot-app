@@ -226,6 +226,35 @@ def send_with_scripts(chat_id, text):
     send(chat_id, text, keyboard=scripts_keyboard())
 
 
+NUMBER_RE = re.compile(r"\[\s*(\d{1,2})\s*\]|^\s*(\d{1,2})[.)\-]\s", re.M)
+
+
+def numbered_options(prompt):
+    """أرقام القائمة لو السكريبت طبع قائمة مرقّمة (زي 1 2 3 4)."""
+    found = []
+    for match in NUMBER_RE.finditer(prompt or ""):
+        number = int(match.group(1) or match.group(2))
+        if 1 <= number <= 10 and number not in found:
+            found.append(number)
+    return sorted(found) if len(found) >= 2 else []
+
+
+def answer_keyboard(prompt):
+    """أزرار بأرقام القائمة، لو فيه قائمة. غير كده None."""
+    numbers = numbered_options(prompt)
+    if not numbers:
+        return None
+    rows, row = [], []
+    for number in numbers:
+        row.append({"text": str(number), "callback_data": "ans:%d" % number})
+        if len(row) == 5:
+            rows.append(row)
+            row = []
+    if row:
+        rows.append(row)
+    return {"inline_keyboard": rows}
+
+
 def download(file_id):
     info = api("getFile", file_id=file_id)
     url = "https://api.telegram.org/file/bot%s/%s" % (
@@ -624,7 +653,7 @@ def run_code(name, source, chat_id=None):
                 prompt = "".join(chunks).strip()
                 del chunks[:]
                 if prompt:
-                    send(chat_id, prompt)
+                    send(chat_id, prompt, keyboard=answer_keyboard(prompt))
                 else:
                     send(chat_id, "السكريبت بيسأل (مفيش نص):")
                 ev = threading.Event()
@@ -826,6 +855,14 @@ def handle_callback(cb):
     message = cb.get("message") or {}
     chat_id = (message.get("chat") or {}).get("id") or OWNER_ID
     if data == "noop":
+        return
+    if data.startswith("ans:"):
+        if not (SESSION.get("active") and SESSION.get("waiting")):
+            return send(chat_id, "مفيش سؤال مستني رد دلوقتي.")
+        SESSION["answer"] = data[4:]
+        event = SESSION.get("event")
+        if event is not None:
+            event.set()
         return
     if data.startswith("page:"):
         try:
