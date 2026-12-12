@@ -4056,30 +4056,35 @@ def ensure_script_dependencies(source):
             modules.update(alias.name.split(".", 1)[0] for alias in node.names)
         elif isinstance(node, ast.ImportFrom) and node.module:
             modules.add(node.module.split(".", 1)[0])
-    missing = []
     stdlib = getattr(sys, "stdlib_module_names", set())
-    for module in sorted(modules):
-        if module in stdlib or module in sys.modules:
-            continue
-        package = _SAFE_DISTRIBUTIONS.get(module)
-        if not package:
-            continue
+
+    def module_is_available(module):
+        if module in stdlib:
+            return True
         try:
             found = importlib.util.find_spec(module)
+        except (ImportError, ValueError):
+            # A stand-in already loaded on the phone can lack __spec__.
+            return module in sys.modules
         except Exception:
-            # Some on-device stand-ins are loaded in sys.modules without __spec__.
-            if module in sys.modules:
-                continue
-            found = None
-        if found is None:
+            return module in sys.modules
+        return found is not None or module in sys.modules
+
+    missing = []
+    for module in sorted(modules):
+        package = _SAFE_DISTRIBUTIONS.get(module)
+        if package and not module_is_available(module):
             missing.append(package)
     packages = list(dict.fromkeys(missing))
     if not packages:
         return
     try:
+        command = [sys.executable, "-m", "pip", "install",
+                   "--disable-pip-version-check"]
+        if sys.prefix == getattr(sys, "base_prefix", sys.prefix):
+            command.append("--user")
         result = subprocess.run(
-            [sys.executable, "-m", "pip", "install", "--user",
-             "--disable-pip-version-check"] + packages,
+            command + packages,
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
             text=True, timeout=120, check=False)
         if result.returncode != 0:
