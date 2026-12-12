@@ -13,12 +13,14 @@
   WEBHOOK_SECRET      سر عشوائي بيحمي مسار الويبهوك
 
 السكريبتات بتتخزن في داتاسيت خاص على Hugging Face في فولدر scripts/، فمفيش حاجة
-بتضيع لو الخدمة عملت ريستارت. البوت بيرد على صاحب البوت بس، وأي حد تاني بيتجاهله.
+بتضيع لو الخدمة عملت ريستارت. البوت مابيبعتش للمالك أي نص رسالة ولا إشعار استخدام؛
+فيه قسم «المستخدمين» للأدمن بس، فيه رقم كل واحد واسمه وأول مرة دخل.
 """
 
 import ast
 import base64
 import builtins
+import datetime
 import html
 import importlib.util
 import io
@@ -50,6 +52,17 @@ try:
     OWNER_ID = int((os.environ.get("OWNER_ID") or "0").strip())
 except ValueError:
     OWNER_ID = 0
+
+# توقيت مصر لعرض تاريخ أول دخول في قسم المستخدمين
+try:
+    from zoneinfo import ZoneInfo
+
+    CAIRO_TZ = ZoneInfo("Africa/Cairo")
+except Exception:      # لو السيرفر مفيهوش بيانات توقيت
+    CAIRO_TZ = datetime.timezone(datetime.timedelta(hours=2))
+
+# بصمة النسخة: بتظهر على /version عشان نتأكد إن النشر وصل
+VERSION = "privacy-users-1"
 
 TIMEOUT = 60          # أقصى مدة لتشغيل السكريبت (ثانية)
 MAX_OUTPUT = 3000     # أقصى عدد حروف ترجع من كل سكريبت
@@ -231,36 +244,38 @@ def is_admin(user_id):
         return False
 
 
-def notify_owner_use(user, note=""):
-    """بعت للمالك إن حد تاني بيستخدم البوت (من غير ما نمنعه)."""
-    if not OWNER_ID:
-        return
-    name = " ".join(part for part in ((user.get("first_name") or ""),
-                                      (user.get("last_name") or "")) if part)
-    handle = ("@" + user["username"]) if user.get("username") else ("id %s" % user.get("id"))
-    try:
-        send(OWNER_ID, "📨 استخدام جديد\nمن: %s (%s)\n\n%s"
-             % (name or "بدون اسم", handle, (note or "")[:1200]))
-    except Exception as exc:
-        say("notify owner:", exc)
+def remember_user(user):
+    """بنسجّل مين دخل البوت: رقمه واسمه ويوزره وأول وآخر مرة شفناه.
 
-
-def forward_to_owner(chat_id, user, msg):
-    """رسالة من حد غريب: بتوصل للمالك بدل ما تتجاهل، والغريب بياخد رد قصير."""
-    text = (msg.get("text") or "").strip()
-    name = " ".join(part for part in ((user.get("first_name") or ""),
-                                      (user.get("last_name") or "")) if part)
-    handle = ("@" + user["username"]) if user.get("username") else ("id %s" % user.get("id"))
-    if not text and not msg.get("document"):
+    مفيش أي نص رسالة ولا محتوى بيتسجّل هنا، ومفيش حاجة بتتبعت للمالك.
+    """
+    if not isinstance(user, dict):
         return
-    body = text or ("[%s]" % ("ملف" if msg.get("document") else "رسالة مش نص"))
-    send(OWNER_ID, "📨 رسالة جديدة\nمن: %s (%s)\n\n%s"
-         % (name or "بدون اسم", handle, body[:1500]))
     try:
-        api("sendMessage", chat_id=chat_id,
-            text="وصلت رسالتك للأدمن ✅ هيرد عليك في أقرب وقت.")
-    except Exception as exc:
-        say("ack stranger:", exc)
+        uid = int(user.get("id") or 0)
+    except (TypeError, ValueError):
+        return
+    if not uid:
+        return
+    gate_load()
+    rec, fresh = gate_record(uid)
+    changed = bool(fresh)
+    name = " ".join(part for part in ((user.get("first_name") or ""),
+                                      (user.get("last_name") or "")) if part).strip()
+    handle = (user.get("username") or "").strip()
+    if name and rec.get("name") != name[:64]:
+        rec["name"] = name[:64]
+        changed = True
+    if handle and rec.get("uname") != handle[:32]:
+        rec["uname"] = handle[:32]
+        changed = True
+    now = int(time.time())
+    seen = int(rec.get("seen") or 0)
+    if not seen or now - seen > 3600:      # مش بنكتب على الداتاسيت مع كل رسالة
+        rec["seen"] = now
+        changed = True
+    if changed:
+        gate_save()
 
 
 START_PHOTO_B64 = (
@@ -1538,6 +1553,82 @@ def gate_check(chat_id, user):
          markdown_html=True)
 
 
+# ================== المستخدمين (للأدمن بس) ==================
+# بنسجّل بس مين دخل: الرقم والاسم واليوزر وأول وآخر مرة.
+# مفيش أي نص رسالة ولا محتوى بيتسجّل، ومفيش حاجة بتتبعت للمالك.
+
+USERS_PER_PAGE = 10
+
+
+def users_rows():
+    """كل المستخدمين، الأحدث دخولًا الأول."""
+    gate_load()
+    rows = []
+    for key, rec in (GATE["users"] or {}).items():
+        if not isinstance(rec, dict):
+            continue
+        try:
+            uid = int(key)
+        except (TypeError, ValueError):
+            continue
+        rows.append((int(rec.get("first") or 0), uid, rec))
+    rows.sort(key=lambda row: (-row[0], row[1]))
+    return rows
+
+
+def users_day(ts):
+    """تاريخ أول دخول بتوقيت مصر."""
+    value = int(ts or 0)
+    if not value:
+        return "-"
+    try:
+        return datetime.datetime.fromtimestamp(value, CAIRO_TZ).strftime("%Y-%m-%d")
+    except Exception:
+        return datetime.datetime.utcfromtimestamp(value).strftime("%Y-%m-%d")
+
+
+def users_card(page):
+    rows = users_rows()
+    total = len(rows)
+    pages = max(1, (total + USERS_PER_PAGE - 1) // USERS_PER_PAGE)
+    page = max(0, min(int(page or 0), pages - 1))
+    chunk = rows[page * USERS_PER_PAGE:(page + 1) * USERS_PER_PAGE]
+    lines = ["\U0001F465 <b>المستخدمين</b>",
+             "اللي دخلوا البوت: %s" % ar_num(total)]
+    if not chunk:
+        lines.append("لسه مفيش حد دخل.")
+    for first, uid, rec in chunk:
+        name = (rec.get("name") or "").strip() or "بدون اسم"
+        handle = (rec.get("uname") or "").strip()
+        parts = [html.escape(name)]
+        if handle:
+            parts.append("@" + html.escape(handle))
+        parts.append("<code>%s</code>" % uid)
+        parts.append(users_day(first))
+        lines.append("\u2022 " + " \u2014 ".join(parts))
+    if pages > 1:
+        lines.append("صفحة %s من %s" % (ar_num(page + 1), ar_num(pages)))
+    return "\n".join(lines), page, pages
+
+
+def users_keyboard(page, pages):
+    nav = []
+    if page > 0:
+        nav.append({"text": "\u25c0 السابق", "callback_data": "usr:%d" % (page - 1)})
+    if page + 1 < pages:
+        nav.append({"text": "التالي \u25b6", "callback_data": "usr:%d" % (page + 1)})
+    rows = []
+    if nav:
+        rows.append(nav)
+    rows.append([{"text": "\u2b05 رجوع", "callback_data": "adm:list"}])
+    return {"inline_keyboard": rows}
+
+
+def users_show(chat_id, page=0):
+    text, page, pages = users_card(page)
+    send(chat_id, text, keyboard=users_keyboard(page, pages), markdown_html=True)
+
+
 # ================== الصلاحيات (للأدمن بس) ==================
 
 def gate_allowed_lines():
@@ -1558,7 +1649,8 @@ def gate_admin_card():
 
 
 def gate_admin_keyboard():
-    rows = [[{"text": "\u2705 إضافة حد", "callback_data": "adm:add"}],
+    rows = [[{"text": "\U0001F465 المستخدمين", "callback_data": "usr:0"}],
+            [{"text": "\u2705 إضافة حد", "callback_data": "adm:add"}],
             [{"text": "\u274c شيل حد", "callback_data": "adm:del"}],
             [{"text": "\U0001F4B3 تأكيد دفع", "callback_data": "adm:pay"}],
             [BACK_BUTTON]]
@@ -2788,12 +2880,21 @@ def handle_callback(cb):
     chat_id = (message.get("chat") or {}).get("id") or OWNER_ID or user_id
     message_id = message.get("message_id")
     admin = is_admin(user_id)
+    remember_user(user)
     if data == "gate:check":
         return gate_check(chat_id, user)
     if data.startswith("adm:"):
         if not gate_admin(user):
             return send(chat_id, "الصلاحيات للأدمن بس.")
         return gate_admin_route(chat_id, data[4:])
+    if data.startswith("usr:"):
+        if not is_admin(user_id):
+            return send(chat_id, "المستخدمين للأدمن بس.")
+        try:
+            page = int(data[4:])
+        except ValueError:
+            page = 0
+        return users_show(chat_id, page)
     if not gate_open(user):
         return gate_screen(chat_id, user_id)
 
@@ -2855,7 +2956,8 @@ def handle_callback(cb):
     if data == "contact":
         return send(chat_id,
                     "📞 <b>تواصل مع الأدمن</b>\n"
-                    "اكتب رسالتك هنا في الشات، وأنا هوصلها للأدمن على طول.",
+                    "كلّمه على طول من الزرار ده.",
+                    keyboard={"inline_keyboard": [[CONTACT_BUTTON]]},
                     markdown_html=True)
     if data == "add":
         if not admin:
@@ -2870,8 +2972,6 @@ def handle_callback(cb):
         return send(chat_id, "اسم السكريبت مش صح.")
     if name in pay_scripts() and pay_guard(chat_id, user):
         return
-    if not admin:
-        notify_owner_use(user, "شغّل سكريبت: %s" % name)
     source, _sha = read_script(name)
     if source is None:
         return send(chat_id, "مفيش سكريبت اسمه %s. /list" % name)
@@ -2906,8 +3006,8 @@ def handle(msg):
     # كل الناس تقدر تفتح البوت وتشغّل أي سكريبت؛ الأدمن بس يضيف ويمسح ويظبط
     admin = is_admin(user_id)
     text = (msg.get("text") or "").strip()
+    remember_user(user)
     if not admin:
-        notify_owner_use(user, text[:400])
         # بوابة الاشتراك: الجروب + ٣ دعوات، وبعدها البوت يفتح
         if gate_block(chat_id, user, text):
             return
@@ -2999,9 +3099,12 @@ def start_web_server():
             self.wfile.write(body)
 
         def do_GET(self):
-            if self.path.split("?")[0] in ("/kero_bot.py", "/phone_bot.py"):
+            path = self.path.split("?")[0]
+            if path in ("/kero_bot.py", "/phone_bot.py"):
                 return self._send_file(os.path.join(
                     os.path.dirname(os.path.abspath(__file__)), "kero_bot.py"))
+            if path == "/version":
+                return self._ok(VERSION.encode("utf-8"))
             self._ok()
 
         def _send_file(self, path):
