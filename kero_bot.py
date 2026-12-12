@@ -3093,6 +3093,8 @@ MENU = [
 ]
 
 BACK_BUTTON = {"text": "\u2b05 رجوع", "callback_data": "back:home"}
+WELCOME_BUTTON = {"text": "\U0001F4C2 الأقسام", "callback_data": "menu:home"}
+BACK_WELCOME_BUTTON = {"text": "\u2b05 رجوع", "callback_data": "back:welcome"}
 ALL_BUTTON = {"text": "\U0001F4DA كل السكريبتات", "callback_data": "all:0"}
 NO_SCRIPTS_BUTTON = {"text": "مفيش سكريبتات هنا لسه", "callback_data": "noop"}
 
@@ -3138,13 +3140,19 @@ def two_per_row(buttons):
     return rows
 
 
+def welcome_keyboard():
+    """صفحة الترحيب: زرار واحد بس بيفتح الأقسام."""
+    return {"inline_keyboard": [[WELCOME_BUTTON]]}
+
+
 def home_keyboard():
-    """القائمة الرئيسية: الأقسام، كل السكريبتات، تواصل، وإضافة."""
+    """قائمة الأقسام: الأقسام، كل السكريبتات، تواصل، إضافة، ورجوع للترحيب."""
     rows = [[{"text": section["label"], "callback_data": "sec:" + section["key"]}]
             for section in MENU]
     rows.append([ALL_BUTTON])
     rows.append([CONTACT_BUTTON])
     rows.append([ADD_BUTTON])
+    rows.append([BACK_WELCOME_BUTTON])
     return {"inline_keyboard": rows}
 
 
@@ -3771,18 +3779,8 @@ def last_question_line():
 
 def start_card():
     """كارت /start: عنوان، سطر واحد، لستة السكريبتات، وبعدها الأزرار."""
-    lines = ["🤖 <b>بوت سكريبتاتي</b>",
-             "بشغّل سكريبتات بايثون اللي تبعتهم، وبوريك النتيجة هنا."]
-    lines.append("")
-    lines.append("<b>الأقسام</b>")
-    for section in MENU:
-        lines.append(section["label"])
-    lines.append("")
-    lines.append("<b>الأساسيات</b>")
-    lines.append("/start ابدأ من هنا · /cancel إيقاف التشغيل")
-    lines.append("")
-    lines.append("دوس على القسم اللي عايزه تحت 👇")
-    return "\n".join(lines)
+    return ("🤖 <b>بوت سكريبتاتي</b>\n"
+            "بشغّل سكريبتات بايثون اللي تبعتهم، وبوريك النتيجة هنا.")
 
 
 def result_card(name, code, secs, body):
@@ -4293,11 +4291,11 @@ def handle(telegram, runner, owner, msg):
         photo = start_photo()
         if photo:
             try:
-                send_photo(telegram, chat_id, photo, start_card(), home_keyboard())
+                send_photo(telegram, chat_id, photo, start_card(), welcome_keyboard())
                 return
             except Exception as exc:
                 log("sendPhoto: %s" % exc)
-        return telegram.send(chat_id, start_card(), keyboard=home_keyboard(),
+        return telegram.send(chat_id, start_card(), keyboard=welcome_keyboard(),
                              markdown_html=True)
     if cmd == "/help":
         cmd_help(telegram, chat_id)
@@ -4356,6 +4354,10 @@ def handle_callback(telegram, runner, owner, cb):
         if item is None:
             return
         return show(operator_keyboard(item))
+    if data == "menu:home":
+        return show(home_keyboard())
+    if data == "back:welcome":
+        return show(welcome_keyboard())
     if data.startswith("back:"):
         return show(home_keyboard())
     if data.startswith("all:"):
