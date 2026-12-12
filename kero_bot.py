@@ -3838,6 +3838,8 @@ def react(telegram, chat_id, message_id, emoji):
 LIVE_INTERVAL = 3.0    # أقل مدة بين تحديثين للرسالة الواحدة (ثانية)
 LIVE_LINES = 12        # آخر كام سطر يظهروا في رسالة التحديث
 LIVE_CHARS = 2800      # أقصى عدد حروف في رسالة التحديث
+LIVE_BATCH_CHARS = 3000
+LIVE_IDLE_SECONDS = 2.0
 LIVE_LOCK = threading.Lock()
 LIVE = {"active": False, "call": None, "chat_id": None, "msg_id": None,
         "last": "", "at": 0.0, "lines": [], "cur": [], "overwrite": False,
@@ -3859,18 +3861,18 @@ def strip_ansi(text):
 
 
 def live_push(text):
-    """كل سطر بيخلص بيتبعت لوحده، والسطر اللي بيتكتب من أول جديد بيتعدّل مكانه."""
+    """بنجمع السطور الكاملة بدل ما نبعت كل سطر في رسالة منفصلة."""
     if not text:
         return
     text = strip_ansi(text)
     with LIVE_LOCK:
+        LIVE["last_output_at"] = time.time()
         for char in text:
             if char == "\n":
                 line = "".join(LIVE["partial"]).rstrip()
                 LIVE["partial"] = []
                 LIVE["redraw"] = ""
-                if line.strip():
-                    LIVE["queue"].append(line)
+                LIVE["queue"].append(line + "\n")
             elif char == "\r":
                 line = "".join(LIVE["partial"]).rstrip()
                 LIVE["partial"] = []
@@ -3878,7 +3880,6 @@ def live_push(text):
                     LIVE["redraw"] = line
             else:
                 LIVE["partial"].append(char)
-
 
 def live_progress_text():
     """نص رسالة التقدم: السطر اللي بيتكتب دلوقتي أو شريط التقدم."""
@@ -3893,14 +3894,34 @@ def live_progress_text():
 
 
 def live_send_chunk(text):
-    """بنبعت سطر (أو كام سطر) كرسالة لوحدها."""
-    try:
-        LIVE["call"]("sendMessage", {"chat_id": LIVE["chat_id"],
-                                     "text": text[:3800],
-                                     "disable_web_page_preview": True})
-    except Exception:
-        pass
-
+    """بنبعت كتل قريبة من 3000 حرف مع الحفاظ على حدود السطور."""
+    if not text or not text.strip():
+        return
+    parts = []
+    current = ""
+    for line in text.splitlines(keepends=True):
+        if len(current) + len(line) > LIVE_BATCH_CHARS and current:
+            parts.append(current)
+            current = ""
+        while len(line) > 3800:
+            if current:
+                parts.append(current)
+                current = ""
+            parts.append(line[:3800])
+            line = line[3800:]
+        current += line
+        if len(current) >= LIVE_BATCH_CHARS:
+            parts.append(current)
+            current = ""
+    if current:
+        parts.append(current)
+    for part in parts:
+        try:
+            LIVE["call"]("sendMessage", {"chat_id": LIVE["chat_id"],
+                                         "text": part[:3800],
+                                         "disable_web_page_preview": True})
+        except Exception:
+            pass
 
 def clean_output(text):
     """\r معناها السطر اتكتب من الأول، فبناخد آخر نسخة منه في النتيجة النهائية."""
@@ -3914,19 +3935,24 @@ def clean_output(text):
 
 
 def live_tick(force=False):
-    """بعت الأسطر الجديدة، وعدّل رسالة التقدم للسطر اللي بيتكتب دلوقتي."""
+    """نبعت الكتل عند بلوغ 3000 حرف أو بعد ثانيتين من الهدوء."""
     if not LIVE["active"]:
         return
+    now = time.time()
     with LIVE_LOCK:
         pending = LIVE["queue"]
-        if pending:
-            take = len(pending) if len(pending) > 25 else 1
-            batch = pending[:min(take, LIVE_BATCH)]
-            del pending[:len(batch)]
-        else:
-            batch = []
+        queued_chars = sum(map(len, pending))
+        idle = bool(LIVE.get("last_output_at") and
+                    now - LIVE["last_output_at"] >= LIVE_IDLE_SECONDS)
+        batch = ""
+        if pending and (queued_chars >= LIVE_BATCH_CHARS or idle or force):
+            batch = "".join(pending)
+            pending.clear()
+        if (idle or force) and LIVE["partial"]:
+            batch += "".join(LIVE["partial"])
+            LIVE["partial"] = []
     if batch:
-        live_send_chunk("\n".join(batch))
+        live_send_chunk(batch)
         return
     body = live_progress_text()
     if body == LIVE["last"]:
@@ -3948,7 +3974,6 @@ def live_tick(force=False):
     except Exception:
         pass
 
-
 def live_loop():
     while LIVE["active"]:
         time.sleep(0.5)
@@ -3962,7 +3987,7 @@ def live_start(call, chat_id):
     """رسالة تقدم واحدة بتتعدّل، وكل سطر جديد بيتبعت لوحده."""
     LIVE.update({"active": True, "call": call, "chat_id": chat_id,
                  "msg_id": None, "last": "", "at": 0.0, "partial": [],
-                 "redraw": "", "queue": []})
+                 "redraw": "", "queue": [], "last_output_at": 0.0})
     try:
         result = call("sendMessage", {"chat_id": chat_id, "text": "⏳ شغّال…",
                                       "disable_web_page_preview": True})
@@ -3977,20 +4002,20 @@ def live_start(call, chat_id):
 
 
 def live_stop():
-    """بنبعت اللي فاضل، ونمسح رسالة التقدم، وبعدها بتيجي رسالة النتيجة."""
-    with LIVE_LOCK:
-        leftover = [line for line in LIVE["queue"] if line.strip()]
-        partial = "".join(LIVE["partial"]).rstrip()
-        LIVE["queue"] = []
-        LIVE["partial"] = []
-    if partial.strip():
-        leftover.append(partial)
-    for line in leftover:
-        live_send_chunk(line)
+    """بنبعت الكتلة الأخيرة، ونمسح رسالة التقدم، وبعدها تيجي بطاقة النتيجة."""
     LIVE["active"] = False
     thread = LIVE["thread"]
     if thread is not None:
         thread.join(timeout=1.5)
+    with LIVE_LOCK:
+        leftover = "".join(LIVE["queue"])
+        partial = "".join(LIVE["partial"]).rstrip()
+        LIVE["queue"] = []
+        LIVE["partial"] = []
+    if partial:
+        leftover += partial
+    if leftover:
+        live_send_chunk(leftover)
     chat_id, msg_id, call = LIVE["chat_id"], LIVE["msg_id"], LIVE["call"]
     LIVE.update({"msg_id": None, "thread": None, "call": None, "chat_id": None})
     if msg_id and call:
@@ -3998,7 +4023,6 @@ def live_stop():
             call("deleteMessage", {"chat_id": chat_id, "message_id": msg_id})
         except Exception:
             pass
-
 
 class Cancelled(Exception):
     pass
