@@ -180,19 +180,44 @@ def send(chat_id, text, keyboard=None):
 MAX_BUTTONS = 30   # أقصى عدد أزرار في الكيبورد
 
 
-def scripts_keyboard():
-    """كيبورد بأزرار: كل زرار يشغّل سكريبت محفوظ."""
-    names = list_scripts()[:MAX_BUTTONS]
-    if not names:
-        return None
+ADD_BUTTON = {"text": "\u2795 \u0625\u0636\u0627\u0641\u0629 \u0633\u0643\u0631\u0628\u062a", "callback_data": "add"}
+PAGE_SIZE = 8   # عدد السكريبتات في كل صفحة
+SCRIPT_EMOJIS = ["\U0001F4D8", "\U0001F4D7", "\U0001F4D9", "\U0001F4D5",
+                 "\U0001F4D2", "\U0001F4D3", "\U0001F9E9", "\u2699\ufe0f",
+                 "\U0001F3AF", "\U0001F680"]
+LABEL_MAX = 14
+
+
+def script_label(name):
+    """ايموجي ثابت لكل سكريبت + اسم مقصوص عشان الأزرار تبقى قد بعض."""
+    emoji = SCRIPT_EMOJIS[sum(ord(ch) for ch in name) % len(SCRIPT_EMOJIS)]
+    short = name if len(name) <= LABEL_MAX else name[:LABEL_MAX - 1] + "\u2026"
+    return "%s %s" % (emoji, short)
+
+
+def scripts_keyboard(page=0):
+    """كيبورد: اتنين سكريبت في كل صف، تنقّل لو فيه صفحات، وزرار الإضافة تحت."""
+    names = list_scripts()
+    pages = max(1, (len(names) + PAGE_SIZE - 1) // PAGE_SIZE)
+    page = max(0, min(int(page), pages - 1))
+    chunk = names[page * PAGE_SIZE:(page + 1) * PAGE_SIZE]
     rows, row = [], []
-    for name in names:
-        row.append({"text": name, "callback_data": "run:" + name[:56]})
+    for name in chunk:
+        row.append({"text": script_label(name), "callback_data": "run:" + name[:56]})
         if len(row) == 2:
             rows.append(row)
             row = []
     if row:
         rows.append(row)
+    if pages > 1:
+        nav = []
+        if page > 0:
+            nav.append({"text": "\u25c0", "callback_data": "page:%d" % (page - 1)})
+        nav.append({"text": "%d/%d" % (page + 1, pages), "callback_data": "noop"})
+        if page < pages - 1:
+            nav.append({"text": "\u25b6", "callback_data": "page:%d" % (page + 1)})
+        rows.append(nav)
+    rows.append([ADD_BUTTON])
     return {"inline_keyboard": rows}
 
 
@@ -265,6 +290,264 @@ def restore_secrets(saved):
 
 BOOTSTRAP = r"""# -*- coding: utf-8 -*-
 import builtins, sys
+
+# --- stdlib stand-ins for requests / rich, so scripts run without pip ---
+def _install_stand_ins():
+    import json as _json
+    import types as _types
+    import urllib.request as _u
+    import urllib.parse as _p
+    import urllib.error as _ue
+    import http.cookiejar as _cj
+    import socket as _sk
+    import ssl as _ssl
+    import re as _re
+
+    class RequestException(Exception):
+        pass
+
+    class Timeout(RequestException):
+        pass
+
+    class _H(dict):
+        def get(self, key, default=None):
+            for name, value in self.items():
+                if name.lower() == str(key).lower():
+                    return value
+            return default
+
+    class _R(object):
+        def __init__(self, code, headers, body, url=""):
+            self.status_code = code
+            self.headers = headers
+            self.content = body
+            self.url = url
+            self.text = body.decode("utf-8", "replace")
+
+        def json(self):
+            return _json.loads(self.text)
+
+    class _Cookies(object):
+        def __init__(self, jar):
+            self._jar = jar
+
+        def set(self, name, value, domain=None, path="/"):
+            self._jar.set_cookie(_cj.Cookie(0, name, str(value), None, False,
+                                           domain or "", bool(domain), False,
+                                           path, True, False, None, False, None, None, {}))
+
+        def get(self, name, default=None):
+            for cookie in self._jar:
+                if cookie.name == name:
+                    return cookie.value
+            return default
+
+    class _NoRedir(_u.HTTPRedirectHandler):
+        def redirect_request(self, *a):
+            return None
+
+    class Session(object):
+        def __init__(self):
+            self.headers = _H()
+            self.proxies = {}
+            self._jar = _cj.CookieJar()
+            self.cookies = _Cookies(self._jar)
+
+        def _open(self, handlers, request, timeout, url):
+            opener = _u.build_opener(*handlers)
+            try:
+                with opener.open(request, timeout=timeout) as response:
+                    return _R(response.getcode(), _H(dict(response.headers)),
+                              response.read(), response.geturl())
+            except _ue.HTTPError as error:
+                return _R(error.code, _H(dict(error.headers)), error.read(), url)
+
+        def _send(self, method, url, json_body=None, data=None, headers=None,
+                  timeout=20, allow_redirects=True, **kw):
+            sent = _H(self.headers)
+            if headers:
+                sent.update(headers)
+            body = None
+            if json_body is not None:
+                body = _json.dumps(json_body).encode("utf-8")
+                if not sent.get("Content-Type"):
+                    sent["Content-Type"] = "application/json"
+            elif data is not None:
+                if isinstance(data, dict):
+                    body = _p.urlencode(data).encode("utf-8")
+                elif isinstance(data, str):
+                    body = data.encode("utf-8")
+                else:
+                    body = data
+            request = _u.Request(url, data=body, method=method)
+            for name, value in sent.items():
+                request.add_header(name, value)
+            handlers = [_u.HTTPCookieProcessor(self._jar)]
+            if self.proxies:
+                handlers.append(_u.ProxyHandler(dict(self.proxies)))
+            if not allow_redirects:
+                handlers.append(_NoRedir())
+            try:
+                return self._open(handlers, request, timeout, url)
+            except _sk.timeout:
+                raise Timeout()
+            except _ue.URLError as error:
+                reason = getattr(error, "reason", None)
+                if isinstance(reason, _sk.timeout):
+                    raise Timeout()
+                if isinstance(reason, _ssl.SSLError) and "CERTIFICATE_VERIFY_FAILED" in str(reason):
+                    handlers.append(_u.HTTPSHandler(context=_ssl._create_unverified_context()))
+                    return self._open(handlers, request, timeout, url)
+                raise RequestException(str(error))
+
+        def get(self, url, **kw):
+            return self._send("GET", url, **kw)
+
+        def post(self, url, **kw):
+            return self._send("POST", url, **kw)
+
+        def put(self, url, **kw):
+            return self._send("PUT", url, **kw)
+
+        def delete(self, url, **kw):
+            return self._send("DELETE", url, **kw)
+
+        def close(self):
+            pass
+
+    if "requests" not in sys.modules:
+        try:
+            import requests  # noqa: F401
+        except ImportError:
+            module = _types.ModuleType("requests")
+            module.Session = Session
+            module.RequestException = RequestException
+            module.Timeout = Timeout
+            module.exceptions = _types.SimpleNamespace(
+                Timeout=Timeout, RequestException=RequestException)
+            module.get = lambda u, **k: Session().get(u, **k)
+            module.post = lambda u, **k: Session().post(u, **k)
+            sys.modules["requests"] = module
+
+    def _plain(value):
+        if not isinstance(value, str):
+            return str(value)
+        return _re.sub(r"\[/?[a-zA-Z0-9 #_.:\-]*\]", "", value)
+
+    class Text(object):
+        def __init__(self, text=""):
+            self._parts = [str(text)] if text else []
+
+        def append(self, text, style=None):
+            self._parts.append(str(text))
+            return self
+
+        def __str__(self):
+            return "".join(self._parts)
+
+    class Console(object):
+        def print(self, *args, **kwargs):
+            print(" ".join(_plain(a) for a in args), flush=True)
+
+        def status(self, *args, **kwargs):
+            class _Status(object):
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *a):
+                    return False
+            return _Status()
+
+    class Panel(object):
+        @staticmethod
+        def fit(text, **kwargs):
+            return text
+
+    class _Task(object):
+        def __init__(self, desc, total, status):
+            self.description = desc
+            self.total = total
+            self.completed = 0
+            self.fields = {"status": status}
+
+    class Progress(object):
+        def __init__(self, *args, **kwargs):
+            self.tasks = []
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def add_task(self, desc, total=None, completed=0, status="", **kw):
+            task = _Task(desc, total, status)
+            task.completed = completed
+            self.tasks.append(task)
+            return task
+
+        def update(self, task, advance=None, completed=None, total=None, status=None, **kw):
+            if advance is not None:
+                task.completed += advance
+            if completed is not None:
+                task.completed = completed
+            if total is not None:
+                task.total = total
+            if status is not None:
+                task.fields["status"] = status
+
+        def advance(self, task, n=1):
+            task.completed += n
+
+    class _Widget(object):
+        def __init__(self, *args, **kwargs):
+            pass
+
+    class Prompt(object):
+        @staticmethod
+        def ask(question, choices=None, default=None, password=False, **kw):
+            while True:
+                answer = input(_plain(question) + " ").strip()
+                if not answer and default is not None:
+                    return default
+                if choices is None or answer in choices:
+                    return answer
+                print("Choose one of: " + ", ".join(choices), flush=True)
+
+    if "rich" not in sys.modules:
+        try:
+            import rich  # noqa: F401
+        except ImportError:
+            rich = _types.ModuleType("rich")
+            console = _types.ModuleType("rich.console")
+            console.Console = Console
+            panel = _types.ModuleType("rich.panel")
+            panel.Panel = Panel
+            text = _types.ModuleType("rich.text")
+            text.Text = Text
+            prompt = _types.ModuleType("rich.prompt")
+            prompt.Prompt = Prompt
+            progress = _types.ModuleType("rich.progress")
+            for name in ("SpinnerColumn", "BarColumn", "TextColumn", "TaskProgressColumn",
+                         "MofNCompleteColumn", "TimeElapsedColumn", "TimeRemainingColumn"):
+                setattr(progress, name, _Widget)
+            progress.Progress = Progress
+            for name, module in (("console", console), ("panel", panel), ("text", text),
+                                 ("prompt", prompt), ("progress", progress)):
+                sys.modules["rich." + name] = module
+                setattr(rich, name, module)
+            sys.modules["rich"] = rich
+
+    # لو rich الحقيقي متحمل، بنستبدل Prompt.ask بس عشان يسأل عن طريق الشات
+    try:
+        import rich.prompt as _real_prompt
+        _real_prompt.Prompt.ask = staticmethod(Prompt.ask)
+    except Exception:
+        pass
+
+
+_install_stand_ins()
+
 
 def _ask(prompt=""):
     if prompt:
@@ -403,7 +686,7 @@ def cmd_help(chat_id):
 def cmd_list(chat_id):
     names = list_scripts()
     if not names:
-        return send(chat_id, "مفيش سكريبتات لسه.")
+        return send_with_scripts(chat_id, "مفيش سكريبتات لسه.")
     shown = ", ".join(names[:MAX_LIST])
     more = "" if len(names) <= MAX_LIST else "\nو%s كمان" % (len(names) - MAX_LIST)
     send_with_scripts(chat_id, "عندك %d:\n%s%s\n\nدوس على الاسم تشغّله."
@@ -540,11 +823,31 @@ def handle_callback(cb):
         except Exception as exc:
             say("answerCallbackQuery:", exc)
     data = (cb.get("data") or "").strip()
+    message = cb.get("message") or {}
+    chat_id = (message.get("chat") or {}).get("id") or OWNER_ID
+    if data == "noop":
+        return
+    if data.startswith("page:"):
+        try:
+            page = int(data[5:])
+        except ValueError:
+            page = 0
+        kb = scripts_keyboard(page)
+        message_id = message.get("message_id")
+        if message_id:
+            try:
+                return api("editMessageReplyMarkup", chat_id=chat_id,
+                           message_id=message_id, reply_markup=kb)
+            except Exception as exc:
+                say("editMessageReplyMarkup:", exc)
+        return send(chat_id, "عندك %d سكريبت." % len(list_scripts()), keyboard=kb)
+    if data == "add":
+        return send(chat_id,
+                    "ابعت ملف .py هنا، وحط الاسم في الكابشن.\n"
+                    "مثال: الكابشن يكون Tofas، وبعدها هيتحفظ ويزوّد زرار باسمه.")
     if not data.startswith("run:"):
         return
     name = clean_name(data[4:])
-    message = cb.get("message") or {}
-    chat_id = (message.get("chat") or {}).get("id") or OWNER_ID
     if not name:
         return send(chat_id, "اسم السكريبت مش صح.")
     source, _sha = read_script(name)
