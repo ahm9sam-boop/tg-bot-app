@@ -283,6 +283,176 @@ def cap(text):
     return text
 
 
+# ================== البث الحيّ للمخرجات ==================
+
+LIVE_INTERVAL = 3.0    # أقل مدة بين تحديثين للرسالة الواحدة (ثانية)
+LIVE_LINES = 12        # آخر كام سطر يظهروا في رسالة التحديث
+LIVE_CHARS = 2800      # أقصى عدد حروف في رسالة التحديث
+LIVE_LOCK = threading.Lock()
+LIVE = {"active": False, "call": None, "chat_id": None, "msg_id": None,
+        "last": "", "at": 0.0, "lines": [], "cur": [], "overwrite": False,
+        "thread": None}
+
+
+def live_push(text):
+    """بنجمع اللي السكريبت طبعه. \r معناها السطر بيتكتب من الأول (شريط تقدم)."""
+    if not text:
+        return
+    with LIVE_LOCK:
+        for char in text:
+            if char == "\n":
+                line = "".join(LIVE["cur"]).rstrip()
+                LIVE["cur"] = []
+                if LIVE["overwrite"]:
+                    LIVE["overwrite"] = False
+                else:
+                    LIVE["lines"].append(line)
+            elif char == "\r":
+                line = "".join(LIVE["cur"]).rstrip()
+                LIVE["cur"] = []
+                if line:
+                    LIVE["lines"].append(line)
+                    LIVE["overwrite"] = True
+            else:
+                if LIVE["overwrite"]:
+                    LIVE["overwrite"] = False
+                    if LIVE["lines"]:
+                        LIVE["lines"].pop()
+                LIVE["cur"].append(char)
+        if len(LIVE["lines"]) > 200:
+            del LIVE["lines"][:-200]
+
+
+def live_body():
+    """آخر الكلام اللي هيتحط في رسالة التحديث."""
+    with LIVE_LOCK:
+        lines = list(LIVE["lines"])
+        tail = "".join(LIVE["cur"]).rstrip()
+    if tail:
+        lines.append(tail)
+    lines = [line for line in lines if line.strip()][-LIVE_LINES:]
+    body = "\n".join(lines)
+    if len(body) > LIVE_CHARS:
+        body = "…" + body[-LIVE_CHARS:]
+    return "⏳ شغّال…\n\n" + body if body else "⏳ شغّال…"
+
+
+def clean_output(text):
+    """\r معناها السطر اتكتب من الأول، فبناخد آخر نسخة منه في النتيجة النهائية."""
+    out = []
+    for line in (text or "").replace("\r\n", "\n").split("\n"):
+        if "\r" in line:
+            parts = [piece for piece in line.split("\r") if piece.strip()]
+            line = parts[-1] if parts else ""
+        out.append(line)
+    return "\n".join(out)
+
+
+def live_tick(force=False):
+    """تحديث الرسالة، مرة كل LIVE_INTERVAL ثانية بحد أقصى، ولو الكلام اتغيّر بس."""
+    if not LIVE["active"]:
+        return
+    body = live_body()
+    if body == LIVE["last"]:
+        return
+    if not force and time.time() - LIVE["at"] < LIVE_INTERVAL:
+        return
+    LIVE["at"] = time.time()
+    try:
+        if not LIVE["msg_id"]:
+            result = LIVE["call"]("sendMessage",
+                                  {"chat_id": LIVE["chat_id"], "text": body,
+                                   "disable_web_page_preview": True})
+            LIVE["msg_id"] = (result or {}).get("message_id")
+        else:
+            LIVE["call"]("editMessageText",
+                         {"chat_id": LIVE["chat_id"], "message_id": LIVE["msg_id"],
+                          "text": body, "disable_web_page_preview": True})
+        LIVE["last"] = body
+    except Exception:
+        pass
+
+
+def live_loop():
+    while LIVE["active"]:
+        time.sleep(0.5)
+        try:
+            live_tick()
+        except Exception:
+            pass
+
+
+def live_start(call, chat_id):
+    """رسالة واحدة بتتعدّل أول بأول، وبالآخر بتتمسح وبتيجي رسالة النتيجة."""
+    LIVE.update({"active": True, "call": call, "chat_id": chat_id,
+                 "msg_id": None, "last": "", "at": 0.0,
+                 "lines": [], "cur": [], "overwrite": False})
+    try:
+        result = call("sendMessage", {"chat_id": chat_id, "text": "⏳ شغّال…",
+                                      "disable_web_page_preview": True})
+        LIVE["msg_id"] = (result or {}).get("message_id")
+        LIVE["last"] = "⏳ شغّال…"
+        LIVE["at"] = time.time()
+    except Exception:
+        pass
+    thread = threading.Thread(target=live_loop, daemon=True)
+    LIVE["thread"] = thread
+    thread.start()
+
+
+def live_stop():
+    """بنمسح رسالة التحديث، وبعدها بتيجي رسالة النتيجة النهائية زي الأول."""
+    LIVE["active"] = False
+    thread = LIVE["thread"]
+    if thread is not None:
+        thread.join(timeout=1.5)
+    chat_id, msg_id, call = LIVE["chat_id"], LIVE["msg_id"], LIVE["call"]
+    LIVE.update({"msg_id": None, "thread": None, "call": None, "chat_id": None})
+    if msg_id and call:
+        try:
+            call("deleteMessage", {"chat_id": chat_id, "message_id": msg_id})
+        except Exception:
+            pass
+
+
+def stream_output(stream):
+    """بيقرأ المخرجات حرف حرف: التحديث يبان فورًا حتى جوه السطر (شريط تقدم)."""
+    import queue
+
+    items = queue.Queue()
+
+    def reader():
+        try:
+            while True:
+                char = stream.read(1)
+                if not char:
+                    break
+                items.put(char)
+        except Exception:
+            pass
+        finally:
+            items.put(None)
+
+    threading.Thread(target=reader, daemon=True).start()
+    buffer = []
+    while True:
+        try:
+            char = items.get(timeout=0.3)
+        except queue.Empty:
+            if buffer:
+                yield "".join(buffer), False
+                del buffer[:]
+            continue
+        if char is None:
+            if buffer:
+                yield "".join(buffer), False
+            return
+        buffer.append(char)
+        if char in ("\n", "\r"):
+            yield "".join(buffer), char == "\n"
+            del buffer[:]
+
+
 def _interrupt(thread):
     """محاولة إيقاف ثريد عالق — أفضل جهد، مش مضمونة."""
     try:
@@ -636,21 +806,23 @@ def run_code(name, source, chat_id=None):
     proc = subprocess.Popen(
         [sys.executable, "-u", boot_path, script_path],
         stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT, text=True, bufsize=1,
+        stderr=subprocess.STDOUT, bufsize=0,
         env=env, cwd=tmpdir)
+    proc.stdin = io.TextIOWrapper(proc.stdin, encoding="utf-8", newline="\n")
+    output = io.TextIOWrapper(proc.stdout, encoding="utf-8",
+                              errors="replace", newline="")
     SESSION["proc"] = proc
     SESSION["deadline"] = time.time() + TIMEOUT
     SESSION["killed"] = None
     threading.Thread(target=_watch, args=(proc,), daemon=True).start()
 
     chunks = []
+    live_start(lambda method, params: api(method, **params), chat_id)
     try:
-        while True:
-            line = proc.stdout.readline()
-            if not line:
-                break
-            if line.strip() == ASK_MARK:
-                prompt = "".join(chunks).strip()
+        for segment, ended in stream_output(output):
+            live_push(segment)
+            if ended and segment.strip() == ASK_MARK:
+                prompt = clean_output("".join(chunks)).strip()
                 del chunks[:]
                 if prompt:
                     send(chat_id, prompt, keyboard=answer_keyboard(prompt))
@@ -679,7 +851,7 @@ def run_code(name, source, chat_id=None):
                     break
                 SESSION["deadline"] = time.time() + TIMEOUT
                 continue
-            chunks.append(line)
+            chunks.append(segment)
     finally:
         try:
             proc.stdin.close()
@@ -688,6 +860,7 @@ def run_code(name, source, chat_id=None):
         rc = proc.wait(timeout=5)
         SESSION["proc"] = None
         shutil.rmtree(tmpdir, ignore_errors=True)
+        live_stop()
 
     killed = SESSION.get("killed")
     if killed == "timeout":
@@ -698,7 +871,7 @@ def run_code(name, source, chat_id=None):
         code = "input_timeout"
     else:
         code = 0 if rc == 0 else rc
-    return code, "".join(chunks), ""
+    return code, clean_output("".join(chunks)), ""
 
 
 # ================== الأوامر ==================
