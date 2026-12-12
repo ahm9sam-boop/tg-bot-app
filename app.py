@@ -194,12 +194,7 @@ def react(chat_id, message_id, emoji):
 BOT_COMMANDS = [
     ("start", "ابدأ من هنا"),
     ("help", "طريقة الاستخدام"),
-    ("list", "السكريبتات المحفوظة"),
-    ("run", "تشغيل سكريبت"),
-    ("save", "حفظ سكريبت"),
-    ("del", "مسح سكريبت"),
     ("cancel", "إيقاف التشغيل"),
-    ("id", "رقمك"),
 ]
 
 BOT_ABOUT = "بشغّل سكريبتات بايثون من الشات وبوريك النتيجة."
@@ -222,6 +217,28 @@ def set_commands():
         api("setMyDescription", description=BOT_DESCRIPTION)
     except Exception as exc:
         say("setMyDescription:", exc)
+
+
+def is_admin(user_id):
+    """الأدمن بس هو اللي يضيف أو يمسح أو يظبط."""
+    try:
+        return bool(OWNER_ID) and int(user_id or 0) == OWNER_ID
+    except (TypeError, ValueError):
+        return False
+
+
+def notify_owner_use(user, note=""):
+    """بعت للمالك إن حد تاني بيستخدم البوت (من غير ما نمنعه)."""
+    if not OWNER_ID:
+        return
+    name = " ".join(part for part in ((user.get("first_name") or ""),
+                                      (user.get("last_name") or "")) if part)
+    handle = ("@" + user["username"]) if user.get("username") else ("id %s" % user.get("id"))
+    try:
+        send(OWNER_ID, "📨 استخدام جديد\nمن: %s (%s)\n\n%s"
+             % (name or "بدون اسم", handle, (note or "")[:1200]))
+    except Exception as exc:
+        say("notify owner:", exc)
 
 
 def forward_to_owner(chat_id, user, msg):
@@ -978,22 +995,17 @@ def last_question_line():
 
 def start_card():
     """كارت /start: عنوان، سطر واحد، لستة السكريبتات، وبعدها الأزرار."""
-    names = list_scripts()
     lines = ["🤖 <b>بوت سكريبتاتي</b>",
              "بشغّل سكريبتات بايثون اللي تبعتهم، وبوريك النتيجة هنا."]
-    if names:
-        lines.append("")
-        lines.append("<b>السكريبتات</b>")
-        for name in names[:10]:
-            lines.append("%s %s" % (script_emoji(name), html.escape(script_name(name))))
-        lines.append("")
-        lines.append("<b>الأساسيات</b>")
-        lines.append("/start ابدأ من هنا · /cancel إيقاف التشغيل")
-        lines.append("")
-        lines.append("دوس على اللي عايزه تحت 👇")
-    else:
-        lines.append("")
-        lines.append("مفيش سكريبتات لسه. ابعت ملف .py وحط الاسم في الكابشن.")
+    lines.append("")
+    lines.append("<b>الأقسام</b>")
+    for section in MENU:
+        lines.append(section["label"])
+    lines.append("")
+    lines.append("<b>الأساسيات</b>")
+    lines.append("/start ابدأ من هنا · /cancel إيقاف التشغيل")
+    lines.append("")
+    lines.append("دوس على القسم اللي عايزه تحت 👇")
     return "\n".join(lines)
 
 
@@ -1025,7 +1037,7 @@ def result_keyboard(name):
 MAX_BUTTONS = 30   # أقصى عدد أزرار في الكيبورد
 
 
-CONTACT_BUTTON = {"text": "📞 تواصل مع الأدمن", "callback_data": "contact"}
+CONTACT_BUTTON = {"text": "📞 تواصل مع الأدمن", "url": "https://t.me/ahmedsa_y"}
 ADD_BUTTON = {"text": "\u2795 \u0625\u0636\u0627\u0641\u0629 \u0633\u0643\u0631\u0628\u062a", "callback_data": "add"}
 PAGE_SIZE = 8   # عدد السكريبتات في كل صفحة
 SCRIPT_EMOJIS = ["\U0001F4D8", "\U0001F4D7", "\U0001F4D9", "\U0001F4D5",
@@ -1040,6 +1052,7 @@ SCRIPT_LABELS = {
     "etisalat": "خدمة العملاء",
     "my_etisalat": "إنشاء حساب",
     "del_accounts": "حذف حساب",
+    "Twist_Music_Kemo_v4": "موسيقى تويست",
 }
 
 
@@ -1050,7 +1063,8 @@ def script_name(name):
 
 def script_emoji(name):
     """ايموجي ثابت لكل سكريبت، ومش بيتكرر لو الإسمين طلعوا نفس الإيموجي."""
-    fixed = {"kero": "\U0001F4D5", "Tofas": "\U0001F680", "gemini": "\U0001F9E0"}
+    fixed = {"kero": "\U0001F4D5", "Tofas": "\U0001F680", "gemini": "\U0001F9E0",
+             "Twist_Music_Kemo_v4": "\U0001F3B5"}
     if name in fixed:
         return fixed[name]
     return SCRIPT_EMOJIS[sum(ord(ch) for ch in name) % len(SCRIPT_EMOJIS)]
@@ -1064,7 +1078,108 @@ def script_label(name):
     return "%s %s" % (emoji, short)
 
 
-def scripts_keyboard(page=0):
+# ================== الأقسام ==================
+
+# قسم -> (سكريبتات على طول) أو (مشغّلين وكل مشغّل ليه سكريبتاته)
+MENU = [
+    {"key": "platform", "label": "\U0001F9E9 المنصة",
+     "items": [{"script": "kero"}, {"script": "Tofas"}]},
+    {"key": "net", "label": "\U0001F310 النت المجاني",
+     "items": [
+         {"key": "etisalat", "label": "اتصالات",
+          "scripts": ["etisalat", "my_etisalat", "del_accounts", "Twist_Music_Kemo_v4"]},
+         {"key": "vodafone", "label": "فودافون", "scripts": []},
+         {"key": "orange", "label": "اورنج", "scripts": []},
+         {"key": "we", "label": "we", "scripts": []},
+     ]},
+]
+
+BACK_BUTTON = {"text": "\u2b05 رجوع", "callback_data": "back:home"}
+ALL_BUTTON = {"text": "\U0001F4DA كل السكريبتات", "callback_data": "all:0"}
+NO_SCRIPTS_BUTTON = {"text": "مفيش سكريبتات هنا لسه", "callback_data": "noop"}
+
+
+def find_section(key):
+    for section in MENU:
+        if section.get("key") == key:
+            return section
+    return None
+
+
+def find_operator(key):
+    for section in MENU:
+        for item in section.get("items") or []:
+            if item.get("key") == key and "scripts" in item:
+                return item
+    return None
+
+
+def operator_scripts(item, available):
+    """سكريبتات المشغّل اللي موجودة فعلاً في الداتاسيت."""
+    names = []
+    for name in item.get("scripts") or []:
+        if name in available and name not in names:
+            names.append(name)
+    key = item.get("key") or ""
+    for name in available:
+        if key and (name == key or name.startswith(key + "_") or name.endswith("_" + key)):
+            if name not in names:
+                names.append(name)
+    return names
+
+
+def two_per_row(buttons):
+    rows, row = [], []
+    for button in buttons:
+        row.append(button)
+        if len(row) == 2:
+            rows.append(row)
+            row = []
+    if row:
+        rows.append(row)
+    return rows
+
+
+def home_keyboard():
+    """القائمة الرئيسية: الأقسام، كل السكريبتات، تواصل، وإضافة."""
+    rows = [[{"text": section["label"], "callback_data": "sec:" + section["key"]}]
+            for section in MENU]
+    rows.append([ALL_BUTTON])
+    rows.append([CONTACT_BUTTON])
+    rows.append([ADD_BUTTON])
+    return {"inline_keyboard": rows}
+
+
+def section_keyboard(section):
+    """جوه قسم: سكريبتات أو مشغّلين، وزرار رجوع."""
+    available = list_scripts()
+    buttons = []
+    for item in section.get("items") or []:
+        if "scripts" in item:
+            buttons.append({"text": item.get("label") or item["key"],
+                            "callback_data": "op:" + item["key"]})
+        elif item.get("script"):
+            name = item["script"]
+            if name in available:
+                buttons.append({"text": script_label(name),
+                                "callback_data": "run:" + name[:56]})
+    rows = two_per_row(buttons)
+    rows.append([BACK_BUTTON])
+    return {"inline_keyboard": rows}
+
+
+def operator_keyboard(item):
+    """جوه مشغّل: سكريبتاته، أو سطر إن مفيش، وزرار رجوع."""
+    names = operator_scripts(item, list_scripts())
+    rows = two_per_row([{"text": script_label(n), "callback_data": "run:" + n[:56]}
+                        for n in names])
+    if not rows:
+        rows.append([NO_SCRIPTS_BUTTON])
+    rows.append([BACK_BUTTON])
+    return {"inline_keyboard": rows}
+
+
+def scripts_keyboard(page=0, with_back=True):
     """كيبورد: اتنين سكريبت في كل صف، تنقّل لو فيه صفحات، وزرار الإضافة تحت."""
     names = list_scripts()
     pages = max(1, (len(names) + PAGE_SIZE - 1) // PAGE_SIZE)
@@ -1086,14 +1201,17 @@ def scripts_keyboard(page=0):
         if page < pages - 1:
             nav.append({"text": "\u25b6", "callback_data": "page:%d" % (page + 1)})
         rows.append(nav)
-    rows.append([CONTACT_BUTTON])
-    rows.append([ADD_BUTTON])
+    if with_back:
+        rows.append([BACK_BUTTON])
+    else:
+        rows.append([CONTACT_BUTTON])
+        rows.append([ADD_BUTTON])
     return {"inline_keyboard": rows}
 
 
 def send_with_scripts(chat_id, text, markdown_html=False):
-    """رسالة ومعاها كيبورد السكريبتات (لو فيه سكريبتات)."""
-    send(chat_id, text, keyboard=scripts_keyboard(), markdown_html=markdown_html)
+    """رسالة ومعاها القائمة الرئيسية (الأقسام)."""
+    send(chat_id, text, keyboard=home_keyboard(), markdown_html=markdown_html)
 
 
 NUMBER_RE = re.compile(r"\[\s*(\d{1,2})\s*\]|^\s*(\d{1,2})[.)\-]\s", re.M)
@@ -2014,10 +2132,9 @@ def cmd_last(chat_id):
 # ================== استقبال الرسائل ==================
 
 def handle_callback(cb):
-    """لمسة على زرار سكريبت."""
+    """لمسة على زرار: تنقّل بين الأقسام، تشغيل سكريبت، وإدارة للأدمن بس."""
     user = cb.get("from") or {}
-    if OWNER_ID and int(user.get("id") or 0) != OWNER_ID:
-        return
+    user_id = user.get("id")
     cb_id = cb.get("id")
     if cb_id:
         try:
@@ -2026,9 +2143,39 @@ def handle_callback(cb):
             say("answerCallbackQuery:", exc)
     data = (cb.get("data") or "").strip()
     message = cb.get("message") or {}
-    chat_id = (message.get("chat") or {}).get("id") or OWNER_ID
+    chat_id = (message.get("chat") or {}).get("id") or OWNER_ID or user_id
+    message_id = message.get("message_id")
+    admin = is_admin(user_id)
+
+    def show(keyboard):
+        if message_id:
+            try:
+                return api("editMessageReplyMarkup", chat_id=chat_id,
+                           message_id=message_id, reply_markup=keyboard)
+            except Exception as exc:
+                say("editMessageReplyMarkup:", exc)
+        return send(chat_id, "اختار من القائمة:", keyboard=keyboard)
+
     if data == "noop":
         return
+    if data.startswith("sec:"):
+        section = find_section(data[4:])
+        if section is None:
+            return
+        return show(section_keyboard(section))
+    if data.startswith("op:"):
+        item = find_operator(data[3:])
+        if item is None:
+            return
+        return show(operator_keyboard(item))
+    if data.startswith("back:"):
+        return show(home_keyboard())
+    if data.startswith("all:"):
+        try:
+            page = int(data[4:])
+        except ValueError:
+            page = 0
+        return show(scripts_keyboard(page))
     if data.startswith("ans:"):
         if not (SESSION.get("active") and SESSION.get("waiting")):
             return send(chat_id, "مفيش سؤال مستني رد دلوقتي.")
@@ -2042,16 +2189,10 @@ def handle_callback(cb):
             page = int(data[5:])
         except ValueError:
             page = 0
-        kb = scripts_keyboard(page)
-        message_id = message.get("message_id")
-        if message_id:
-            try:
-                return api("editMessageReplyMarkup", chat_id=chat_id,
-                           message_id=message_id, reply_markup=kb)
-            except Exception as exc:
-                say("editMessageReplyMarkup:", exc)
-        return send(chat_id, "عندك %d سكريبت." % len(list_scripts()), keyboard=kb)
+        return show(scripts_keyboard(page))
     if data.startswith("del:"):
+        if not admin:
+            return send(chat_id, "المسح للأدمن بس.")
         name = clean_name(data[4:])
         if not name:
             return send(chat_id, "اسم السكريبت مش صح.")
@@ -2065,6 +2206,8 @@ def handle_callback(cb):
                     "اكتب رسالتك هنا في الشات، وأنا هوصلها للأدمن على طول.",
                     markdown_html=True)
     if data == "add":
+        if not admin:
+            return send(chat_id, "الإضافة للأدمن بس.")
         return send(chat_id,
                     "ابعت ملف .py هنا، وحط الاسم في الكابشن.\n"
                     "مثال: الكابشن يكون Tofas، وبعدها هيتحفظ ويزوّد زرار باسمه.")
@@ -2073,6 +2216,8 @@ def handle_callback(cb):
     name = clean_name(data[4:])
     if not name:
         return send(chat_id, "اسم السكريبت مش صح.")
+    if not admin:
+        notify_owner_use(user, "شغّل سكريبت: %s" % name)
     source, _sha = read_script(name)
     if source is None:
         return send(chat_id, "مفيش سكريبت اسمه %s. /list" % name)
@@ -2100,16 +2245,14 @@ def handle(msg):
     chat_id = chat.get("id")
     user_id = user.get("id")
 
-    # مفيش مالك متظبط: بنسجّل رقم اللي كلّمنا في اللوج وبنسكت
+    # مفيش أدمن متظبط: بنسجّل رقم اللي كلّمنا في اللوج عشان نعرفه
     if not OWNER_ID:
         say("OWNER_CANDIDATE", user_id, (user.get("username") or "-"))
-        if (msg.get("text") or "").strip().lower().startswith("/start"):
-            return send(chat_id, "البوت لسه بيتظبط. جرّب /start تاني بعد شوية.")
-        return
 
-    # أي حد غير المالك: رسالته بتوصل للمالك، وبياخد رد قصير
-    if user_id != OWNER_ID:
-        return forward_to_owner(chat_id, user, msg)
+    # كل الناس تقدر تفتح البوت وتشغّل أي سكريبت؛ الأدمن بس يضيف ويمسح ويظبط
+    admin = is_admin(user_id)
+    if not admin:
+        notify_owner_use(user, (msg.get("text") or "").strip()[:400])
 
     text = (msg.get("text") or "").strip()
 
@@ -2128,6 +2271,8 @@ def handle(msg):
 
     doc = msg.get("document")
     if doc:
+        if not admin:
+            return send(chat_id, "الإضافة والمسح للأدمن بس. تقدر تشغّل أي سكريبت من القائمة.")
         return cmd_document(chat_id, doc, msg.get("caption") or "")
 
     if not text.startswith("/"):
@@ -2151,10 +2296,14 @@ def handle(msg):
     elif cmd == "/list":
         cmd_list(chat_id)
     elif cmd == "/save":
+        if not admin:
+            return send(chat_id, "الحفظ للأدمن بس.")
         cmd_save(chat_id, rest)
     elif cmd == "/run":
         cmd_run(chat_id, rest)
     elif cmd == "/del":
+        if not admin:
+            return send(chat_id, "المسح للأدمن بس.")
         cmd_del(chat_id, rest)
     elif cmd == "/last":
         cmd_last(chat_id)
