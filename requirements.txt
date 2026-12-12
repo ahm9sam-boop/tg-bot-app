@@ -11,3 +11,4 @@ rich>=13,<15
 markdown-it-py
 pygments
 mdurl
+websocket-client
