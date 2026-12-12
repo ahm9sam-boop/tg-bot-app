@@ -3307,6 +3307,281 @@ def forward_to_owner(telegram, owner, chat_id, user, msg):
         log("ack stranger: %s" % exc)
 
 
+# =====================================================================
+# بوابة الاشتراك
+# صاحب البوت وأي حد في الوايت ليست بيدخلوا على طول.
+# أي حد تاني: لازم يكون عضو في الجروب، ويجيب ٣ من صحابه يدخلوا من لينكه.
+# =====================================================================
+
+GATE_GROUP = (os.environ.get("GATE_GROUP") or "@Quero0000").strip()
+GATE_GROUP_URL = "https://t.me/" + GATE_GROUP.lstrip("@")
+GATE_TARGET = 3
+GATE_STATE_PATH = os.path.join(HERE, "gate_state.json")
+GATE_CACHE = 300        # ثانية قبل ما نسأل تيليجرام تاني على العضوية
+GATE_ADMINS = {7210224752}
+GATE = {"loaded": False, "users": {}, "bot": "", "extra": set()}
+AR_DIGITS = str.maketrans("0123456789", "\u0660\u0661\u0662\u0663\u0664\u0665\u0666\u0667\u0668\u0669")
+
+JOIN_BUTTON = {"text": "\U0001F6AA انضم للجروب", "url": GATE_GROUP_URL}
+CHECK_BUTTON = {"text": "\u2705 تحقق", "callback_data": "gate:check"}
+REFRESH_BUTTON = {"text": "\U0001F504 تحديث", "callback_data": "gate:check"}
+
+
+def ar_num(value):
+    """أرقام عربية للعد: ١ من ٣."""
+    return str(value).translate(AR_DIGITS)
+
+
+def gate_whitelist(owner):
+    """صاحب البوت + الأرقام في الوايت ليست (من الإعدادات أو من GATE_WHITELIST)."""
+    ids = set(GATE_ADMINS)
+    if owner:
+        ids.add(int(owner))
+    ids |= set(GATE["extra"])
+    for part in re.split(r"[,\s]+", os.environ.get("GATE_WHITELIST") or ""):
+        part = part.strip()
+        if part.lstrip("-").isdigit():
+            ids.add(int(part))
+    return ids
+
+
+def gate_admin(owner, user_id):
+    """الأدمن أو حد في الوايت ليست: بيدخل من غير أي شرط."""
+    try:
+        return int(user_id or 0) in gate_whitelist(owner)
+    except (TypeError, ValueError):
+        return False
+
+
+def gate_load():
+    """بنقرا العدادات من الملف جانب البوت، فبتفضل بعد أي قفل وفتح."""
+    if GATE["loaded"]:
+        return
+    GATE["loaded"] = True
+    try:
+        with io.open(GATE_STATE_PATH, encoding="utf-8") as fh:
+            data = json.load(fh)
+    except Exception:
+        data = None
+    users = (data or {}).get("users")
+    if isinstance(users, dict):
+        GATE["users"] = users
+
+
+def gate_save():
+    """بنحفظ العدادات في gate_state.json جانب البوت."""
+    try:
+        with io.open(GATE_STATE_PATH, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps({"users": GATE["users"]}, ensure_ascii=False))
+    except OSError as exc:
+        log("gate save: %s" % exc)
+
+
+def gate_record(user_id):
+    """سجل المستخدم، وبيرجع (السجل، أول مرة نشوفه ولا لأ)."""
+    key = str(user_id)
+    rec = GATE["users"].get(key)
+    if rec is None:
+        rec = {"first": int(time.time()), "ref": 0, "member": False,
+               "checked": 0, "credited": False, "invited": []}
+        GATE["users"][key] = rec
+        return rec, True
+    return rec, False
+
+
+def gate_ref(text):
+    """لينك الدعوة بيوصل في /start ref_123."""
+    parts = (text or "").split()
+    if not parts or not parts[0].lower().startswith("/start"):
+        return 0
+    for part in parts[1:]:
+        if part.lower().startswith("ref_"):
+            num = part[4:].strip()
+            if num.isdigit():
+                return int(num)
+    return 0
+
+
+def gate_member(telegram, user_id, force=False):
+    """True عضو، False مش عضو، None مش عارفين (تيليجرام مردّش)."""
+    rec, _fresh = gate_record(user_id)
+    now = int(time.time())
+    checked = int(rec.get("checked") or 0)
+    if not force and checked and now - checked < GATE_CACHE:
+        return bool(rec.get("member"))
+    try:
+        info = telegram.call("getChatMember", chat_id=GATE_GROUP, user_id=int(user_id)) or {}
+    except Exception as exc:
+        log("getChatMember: %s" % exc)
+        return None
+    status = info.get("status") or ""
+    joined = status in ("creator", "administrator", "member") or (
+        status == "restricted" and bool(info.get("is_member")))
+    rec["member"] = bool(joined)
+    rec["checked"] = now
+    return bool(joined)
+
+
+def gate_invites(user_id):
+    rec = GATE["users"].get(str(user_id)) or {}
+    return len(rec.get("invited") or [])
+
+
+def gate_credit(telegram, user_id, rec):
+    """لو المستخدم ده جه من لينك حد، بنحسبه لصاحبه مرة واحدة بس."""
+    if rec.get("credited") or not rec.get("member"):
+        return
+    ref = int(rec.get("ref") or 0)
+    if not ref or ref == int(user_id) or str(ref) not in GATE["users"]:
+        rec["credited"] = True     # مش هيتحسب لحد، مش محتاجين نحاول تاني
+        return
+    inviter = GATE["users"][str(ref)]
+    invited = inviter.get("invited") or []
+    if int(user_id) not in invited:
+        invited.append(int(user_id))
+    inviter["invited"] = invited
+    rec["credited"] = True
+    gate_save()
+    if len(invited) == GATE_TARGET:
+        try:
+            telegram.send(ref, "✅ <b>البوت اتفتح لك</b>\n"
+                               "%s من صحابك دخلوا من لينكك. اختار القسم اللي تحبه."
+                          % ar_num(GATE_TARGET),
+                          keyboard=home_keyboard(), markdown_html=True)
+        except Exception as exc:
+            log("gate unlock msg: %s" % exc)
+
+
+def gate_username(telegram):
+    """اسم البوت، عشان نبني لينك الدعوة."""
+    if GATE["bot"]:
+        return GATE["bot"]
+    try:
+        me = telegram.call("getMe") or {}
+        GATE["bot"] = (me.get("username") or "").strip()
+    except Exception as exc:
+        log("getMe: %s" % exc)
+    if not GATE["bot"]:
+        GATE["bot"] = (os.environ.get("BOT_USERNAME") or "").strip()
+    return GATE["bot"]
+
+
+def gate_link(telegram, user_id):
+    bot = gate_username(telegram)
+    if not bot:
+        return ""
+    return "https://t.me/%s?start=ref_%s" % (bot, int(user_id))
+
+
+def gate_share_url(telegram, user_id):
+    """لينك بيفتح شيت المشاركة بتاع تيليجرام."""
+    link = gate_link(telegram, user_id)
+    if not link:
+        return ""
+    text = "ادخل البوت من اللينك ده وجربه"
+    return ("https://t.me/share/url?url=%s&text=%s"
+            % (urllib.parse.quote(link, safe=""), urllib.parse.quote(text, safe="")))
+
+
+def gate_group_card():
+    return ("\U0001F512 <b>البوت لأعضاء جروب كيرو</b>\n"
+            "ادخل الجروب الأول، وبعدها اضغط «تحقق».")
+
+
+def gate_group_keyboard():
+    return {"inline_keyboard": [[JOIN_BUTTON], [CHECK_BUTTON]]}
+
+
+def gate_share_card(user_id):
+    return ("\U0001F381 <b>خطوة كمان وتفتح البوت</b>\n"
+            "التقدّم: %s من %s\n"
+            "ابعت لينكك لصحابك، وكل واحد يدخل من اللينك وينضم للجروب بيتحسب لك."
+            % (ar_num(gate_invites(user_id)), ar_num(GATE_TARGET)))
+
+
+def gate_share_keyboard(telegram, user_id):
+    rows = []
+    share = gate_share_url(telegram, user_id)
+    if share:
+        rows.append([{"text": "\U0001F4E4 شارك اللينك", "url": share}])
+    rows.append([REFRESH_BUTTON])
+    return {"inline_keyboard": rows}
+
+
+def gate_open(owner, user_id):
+    """البوت فتح للمستخدم ده ولا لأ."""
+    if gate_admin(owner, user_id):
+        return True
+    gate_load()
+    rec = GATE["users"].get(str(user_id)) or {}
+    return bool(rec.get("member")) and gate_invites(user_id) >= GATE_TARGET
+
+
+def gate_welcome(telegram, chat_id, user_id):
+    """أول ما البوت يفتح: نفس كارت الترحيب والأقسام زي الأول."""
+    photo = start_photo()
+    if photo:
+        try:
+            send_photo(telegram, chat_id, photo, start_card(), home_keyboard())
+            return
+        except Exception as exc:
+            log("sendPhoto: %s" % exc)
+    telegram.send(chat_id, start_card(), keyboard=home_keyboard(), markdown_html=True)
+
+
+def gate_screen(telegram, chat_id, user_id):
+    """شاشة البوابة المناسبة: الجروب، أو عدّاد الدعوات."""
+    if gate_member(telegram, user_id):
+        telegram.send(chat_id, gate_share_card(user_id),
+                      keyboard=gate_share_keyboard(telegram, user_id),
+                      markdown_html=True)
+    else:
+        telegram.send(chat_id, gate_group_card(),
+                      keyboard=gate_group_keyboard(), markdown_html=True)
+
+
+def gate_block(telegram, owner, chat_id, user, text):
+    """بيرجع True لو البوابة مسكت الرسالة (يعني منكملش على البوت)."""
+    user_id = (user or {}).get("id")
+    if not user_id or gate_admin(owner, user_id):
+        return False
+    start = (text or "").strip().lower().startswith("/start")
+    gate_load()
+    rec, fresh = gate_record(user_id)
+    ref = gate_ref(text)
+    if fresh and ref:
+        rec["ref"] = ref
+    joined = gate_member(telegram, user_id, force=start)
+    if joined:
+        gate_credit(telegram, user_id, rec)
+    if joined and gate_invites(user_id) >= GATE_TARGET:
+        return False
+    gate_screen(telegram, chat_id, user_id)
+    return True
+
+
+def gate_check(telegram, owner, chat_id, user):
+    """زرار «تحقق»: بنسأل تيليجرام تاني ونوريه اللي بعده."""
+    user_id = (user or {}).get("id")
+    if not user_id:
+        return
+    if gate_admin(owner, user_id):
+        return gate_welcome(telegram, chat_id, user_id)
+    gate_load()
+    rec, _fresh = gate_record(user_id)
+    joined = gate_member(telegram, user_id, force=True)
+    if joined:
+        gate_credit(telegram, user_id, rec)
+    if not joined:
+        return telegram.send(chat_id, "لسه مش شايفك في الجروب.\n"
+                                       "ادخل من الزرار الأول وبعدها اضغط «تحقق».",
+                             keyboard=gate_group_keyboard())
+    if gate_invites(user_id) >= GATE_TARGET:
+        return gate_welcome(telegram, chat_id, user_id)
+    telegram.send(chat_id, gate_share_card(user_id),
+                  keyboard=gate_share_keyboard(telegram, user_id),
+                  markdown_html=True)
+
 START_PHOTO_B64 = (
     "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAcFBQYFBAcGBgYIBwcICxILCwoKCxYPEA0SGhYbGhkWGRgcICgiHB4mHhgZIzAkJior"
     "LS4tGyIyNTEsNSgsLSz/2wBDAQcICAsJCxULCxUsHRkdLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCws"
@@ -4346,10 +4621,12 @@ def handle(telegram, runner, owner, msg):
 
     # كل الناس تقدر تفتح البوت وتشغّل أي سكريبت؛ الأدمن بس يضيف ويمسح ويظبط
     admin = is_admin(user, owner)
-    if not admin:
-        notify_owner(telegram, owner, user, (msg.get("text") or "").strip()[:400])
-
     text = (msg.get("text") or "").strip()
+    if not admin:
+        notify_owner(telegram, owner, user, text[:400])
+        # بوابة الاشتراك: الجروب + ٣ دعوات، وبعدها البوت يفتح
+        if gate_block(telegram, owner, chat_id, user, text):
+            return
 
     if SESSION.get("active") and SESSION.get("waiting") and chat_id == SESSION.get("chat_id"):
         low = text.lower()
@@ -4421,6 +4698,10 @@ def handle_callback(telegram, runner, owner, cb):
     chat_id = (message.get("chat") or {}).get("id") or owner
     message_id = message.get("message_id")
     admin = is_admin(user, owner)
+    if data == "gate:check":
+        return gate_check(telegram, owner, chat_id, user)
+    if not admin and not gate_open(owner, user.get("id")):
+        return gate_screen(telegram, chat_id, user.get("id"))
 
     def show(kb):
         if message_id:
@@ -4556,6 +4837,8 @@ def main():
         config = setup()
     telegram = Telegram(config["token"])
     owner = int(config["owner_id"])
+    GATE["extra"] = {int(x) for x in (config.get("whitelist") or [])
+                     if str(x).lstrip("-").isdigit()}
     telegram.chat_id = owner
     runner = Runner(telegram)
     set_commands(telegram)
