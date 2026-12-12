@@ -1,14 +1,10 @@
-# المكتبات اللي سكريبتات البوت بتستخدمها.
-# requests بتحتاج urllib3 و certifi و charset-normalizer و idna معاها،
-# و rich بتحتاج markdown-it-py و pygments و mdurl، فبنثبّتهم كلهم صريح
-# عشان ما يحصلش نصّ تثبيت (زي requests موجودة و urllib3 ناقصة).
+# Packages used by the embedded scripts in both builds.
 requests>=2.31,<3
-urllib3>=2.0,<3
-certifi
-charset-normalizer
-idna
-rich>=13,<15
-markdown-it-py
-pygments
-mdurl
 websocket-client
+beautifulsoup4
+lxml
+colorama
+rich>=13,<15
+python-dotenv
+fake-useragent
+certifi
