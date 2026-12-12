@@ -491,6 +491,74 @@ BOOTSTRAP = r"""# -*- coding: utf-8 -*-
 import builtins, sys
 
 # --- stdlib stand-ins for requests / rich, so scripts run without pip ---
+def _has_module(name):
+    try:
+        __import__(name)
+        return True
+    except Exception:
+        return False
+
+
+def _requests_ok():
+    # requests يبقى موجود بس لو هو ومكتبته urllib3 شغالين مع بعض.
+    try:
+        import requests  # noqa: F401
+        import urllib3  # noqa: F401
+        requests.Session()
+        return True
+    except Exception:
+        return False
+
+
+class _PoolResponse(object):
+    # رد بشكل urllib3.HTTPResponse مبني على urllib.request.
+    def __init__(self, status, data, headers):
+        self.status = status
+        self.code = status
+        self.data = data
+        self.headers = dict(headers or {})
+        self.reason = ""
+
+    def read(self):
+        return self.data
+
+    def json(self):
+        import json as _json
+        return _json.loads(self.data.decode("utf-8", "replace"))
+
+    def getheader(self, name, default=None):
+        return self.headers.get(name, default)
+
+    def close(self):
+        pass
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return False
+
+
+class _PoolManager(object):
+    # بديل urllib3.PoolManager بالـstdlib عشان import urllib3 ما يكسرش السكريبت.
+    def __init__(self, *args, **kwargs):
+        pass
+
+    def request(self, method, url, body=None, headers=None, timeout=None, **kwargs):
+        import urllib.request as _u
+        import urllib.error as _ue
+        request = _u.Request(url, data=body, method=(method or "GET").upper(),
+                             headers=headers or {})
+        try:
+            with _u.urlopen(request, timeout=timeout or 30) as response:
+                return _PoolResponse(response.status, response.read(), response.headers)
+        except _ue.HTTPError as error:
+            return _PoolResponse(error.code, error.read(), error.headers)
+
+    def urlopen(self, method, url, **kwargs):
+        return self.request(method, url, **kwargs)
+
+
 def _install_stand_ins():
     import json as _json
     import types as _types
@@ -614,10 +682,8 @@ def _install_stand_ins():
         def close(self):
             pass
 
-    if "requests" not in sys.modules:
-        try:
-            import requests  # noqa: F401
-        except ImportError:
+    if "requests" not in sys.modules and not _requests_ok():
+        if True:
             module = _types.ModuleType("requests")
             module.Session = Session
             module.RequestException = RequestException
@@ -627,6 +693,19 @@ def _install_stand_ins():
             module.get = lambda u, **k: Session().get(u, **k)
             module.post = lambda u, **k: Session().post(u, **k)
             sys.modules["requests"] = module
+
+    if "urllib3" not in sys.modules and not _has_module("urllib3"):
+        pool = _types.ModuleType("urllib3")
+        pool.PoolManager = _PoolManager
+        pool.HTTPConnectionPool = _PoolManager
+        pool.ProxyManager = _PoolManager
+        pool.Timeout = Timeout
+        pool.exceptions = _types.SimpleNamespace(
+            HTTPError=Exception, MaxRetryError=Exception, TimeoutError=Exception,
+            ConnectionError=Exception, SSLError=Exception, ProtocolError=Exception)
+        pool.disable_warnings = lambda *a, **k: None
+        pool.__version__ = "stdlib"
+        sys.modules["urllib3"] = pool
 
     def _plain(value):
         if not isinstance(value, str):
