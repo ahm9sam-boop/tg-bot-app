@@ -1031,7 +1031,8 @@ def result_keyboard(name):
 MAX_BUTTONS = 30   # أقصى عدد أزرار في الكيبورد
 
 
-CONTACT_BUTTON = {"text": "📞 تواصل مع الأدمن", "url": "https://t.me/ahmedsa_y"}
+CONTACT_URL = "https://t.me/ahmedsa_y"
+CONTACT_BUTTON = {"text": "📞 تواصل مع الأدمن", "url": CONTACT_URL}
 ADD_BUTTON = {"text": "\u2795 \u0625\u0636\u0627\u0641\u0629 \u0633\u0643\u0631\u0628\u062a", "callback_data": "add"}
 PAGE_SIZE = 8   # عدد السكريبتات في كل صفحة
 SCRIPT_EMOJIS = ["\U0001F4D8", "\U0001F4D7", "\U0001F4D9", "\U0001F4D5",
@@ -1175,9 +1176,9 @@ def operator_keyboard(item):
     return {"inline_keyboard": rows}
 
 
-def scripts_keyboard(page=0, with_back=True):
+def scripts_keyboard(page=0, with_back=True, hide=None):
     """كيبورد: اتنين سكريبت في كل صف، تنقّل لو فيه صفحات، وزرار الإضافة تحت."""
-    names = list_scripts()
+    names = [name for name in list_scripts() if not hide or name not in hide]
     pages = max(1, (len(names) + PAGE_SIZE - 1) // PAGE_SIZE)
     page = max(0, min(int(page), pages - 1))
     chunk = names[page * PAGE_SIZE:(page + 1) * PAGE_SIZE]
@@ -1221,7 +1222,8 @@ GATE_STATE_PATH = "gate/state.json"
 GATE_LOCAL = os.path.join(os.path.dirname(os.path.abspath(__file__)), "gate_state.json")
 GATE_CACHE = 300        # ثانية قبل ما نسأل تيليجرام تاني على العضوية
 GATE_ADMINS = {7210224752}
-GATE = {"loaded": False, "users": {}, "allowed": [], "bot": "", "pending": {}}
+GATE = {"loaded": False, "users": {}, "allowed": [], "paid": [], "bot": "",
+        "pending": {}}
 AR_DIGITS = str.maketrans("0123456789", "\u0660\u0661\u0662\u0663\u0664\u0665\u0666\u0667\u0668\u0669")
 
 JOIN_BUTTON = {"text": "\U0001F6AA انضم للجروب", "url": GATE_GROUP_URL}
@@ -1306,11 +1308,15 @@ def gate_load():
     allowed = (data or {}).get("allowed")
     if isinstance(allowed, list):
         GATE["allowed"] = [str(item) for item in allowed]
+    paid = (data or {}).get("paid")
+    if isinstance(paid, list):
+        GATE["paid"] = [str(item) for item in paid]
 
 
 def gate_save():
     """بنحفظ على الهجينج فيس (ونسخة محلية) عشان تعيش بعد أي ريستارت."""
-    payload = json.dumps({"users": GATE["users"], "allowed": GATE["allowed"]},
+    payload = json.dumps({"users": GATE["users"], "allowed": GATE["allowed"],
+                          "paid": GATE["paid"]},
                          ensure_ascii=False).encode("utf-8")
     try:
         with open(GATE_LOCAL, "wb") as fh:
@@ -1544,13 +1550,17 @@ def gate_allowed_lines():
 
 
 def gate_admin_card():
-    return "\U0001F465 <b>الصلاحيات</b>\nالناس اللي البوت فاتح لهم من غير شروط:\n" \
-           + gate_allowed_lines()
+    text = ("\U0001F465 <b>الصلاحيات</b>\nالناس اللي البوت فاتح لهم من غير شروط:\n"
+            + gate_allowed_lines())
+    if GATE["paid"]:
+        text += "\n\n\U0001F4B3 دفعوا قسم المنصة: " + "، ".join(GATE["paid"])
+    return text
 
 
 def gate_admin_keyboard():
     rows = [[{"text": "\u2705 إضافة حد", "callback_data": "adm:add"}],
             [{"text": "\u274c شيل حد", "callback_data": "adm:del"}],
+            [{"text": "\U0001F4B3 تأكيد دفع", "callback_data": "adm:pay"}],
             [BACK_BUTTON]]
     return {"inline_keyboard": rows}
 
@@ -1607,6 +1617,8 @@ def gate_admin_route(chat_id, action):
     if action == "del":
         return send(chat_id, "اختار اللي عايز تشيله:",
                     keyboard=gate_del_keyboard())
+    if action == "pay":
+        return pay_admin_prompt(chat_id)
     if action.startswith("rm:"):
         return gate_admin_del(chat_id, action[3:])
     gate_admin_show(chat_id)
@@ -1621,6 +1633,149 @@ def gate_admin_cancel(chat_id):
         send(chat_id, "اتلغى.")
         return True
     return False
+
+# ================== قسم المنصة: أول استخدام مجاني وبعدها ٥٠ جنيه ==================
+# ⚠️ رقم المحفظة تحت ده placeholder — بنستبدله بالرقم الحقيقي.
+PAY_WALLET = "01XXXXXXXXX"
+PAY_AMOUNT = "٥٠ جنيه"
+PAY_SECTION = "platform"
+PAY_TRIAL_MINUTES = 30   # أول استخدام مجاني: الجلسة الأولى بتفضل مفتوحة المدة دي
+
+
+def pay_scripts():
+    """كل السكريبتات اللي جوه قسم المنصة."""
+    section = find_section(PAY_SECTION) or {}
+    names = []
+    for item in section.get("items") or []:
+        if item.get("script"):
+            names.append(item["script"])
+        for name in item.get("scripts") or []:
+            names.append(name)
+    return set(names)
+
+
+def pay_paid_entry(user):
+    """هل المستخدم نفسه في قايمة المدفوعين؟"""
+    if isinstance(user, dict):
+        user_id = user.get("id")
+        username = (user.get("username") or "").strip().lower()
+    else:
+        user_id, username = user, ""
+    entries = [str(item).lower() for item in GATE.get("paid") or []]
+    if user_id and str(user_id) in entries:
+        return True
+    return bool(username) and ("@" + username) in entries
+
+
+def pay_state(user):
+    """paid / free / locked."""
+    gate_load()
+    if gate_admin(user):
+        return "paid"
+    if pay_paid_entry(user):
+        return "paid"
+    user_id = user.get("id") if isinstance(user, dict) else user
+    rec = GATE["users"].get(str(user_id)) or {}
+    if int(rec.get("uses") or 0) == 0:
+        return "free"
+    last = int(rec.get("last_use") or 0)
+    if last and time.time() - last < PAY_TRIAL_MINUTES * 60:
+        return "free"      # لسه في نفس الجلسة المجانية
+    return "locked"
+
+
+def pay_count(user):
+    """بنحسب أول استخدام للقسم (مرة واحدة) وبنجدد وقت الجلسة."""
+    user_id = user.get("id") if isinstance(user, dict) else user
+    if not user_id:
+        return
+    rec, _fresh = gate_record(user_id)
+    rec["uses"] = int(rec.get("uses") or 0) + 1
+    rec["last_use"] = int(time.time())
+    gate_save()
+
+
+def pay_guard(chat_id, user):
+    """بيرجع True لو لازم يشوف شاشة الدفع بدل القسم."""
+    state = pay_state(user)
+    if state == "paid":
+        return False
+    if state == "locked":
+        pay_screen(chat_id)
+        return True
+    pay_count(user)
+    return False
+
+
+def pay_hidden(user):
+    """السكريبتات اللي تتخفي عن اللي خلص استخدامه المجاني."""
+    return pay_scripts() if pay_state(user) == "locked" else set()
+
+
+def pay_card():
+    return ("\U0001F4B3 <b>قسم المنصة</b>\n"
+            "الاستخدام الأول كان مجاني.\n"
+            "القسم ده بيفتح مرة واحدة بـ %s.\n"
+            "حوّل على المحفظة: <code>%s</code>\n"
+            "وبعدها كلّم الأدمن وهو يفتحه لك."
+            % (PAY_AMOUNT, html.escape(PAY_WALLET)))
+
+
+def pay_dm_url():
+    """لينك بيفتح شات الأدمن برسالة جاهزة."""
+    text = ("السلام عليكم، عايز أشترك في قسم المنصة بـ %s. "
+            "حوّلت على المحفظة ومستني يفتح." % PAY_AMOUNT)
+    return "%s?text=%s" % (CONTACT_URL, urllib.parse.quote(text, safe=""))
+
+
+def pay_keyboard():
+    return {"inline_keyboard": [
+        [{"text": "\U0001F4AC كلّم الأدمن", "url": pay_dm_url()}],
+        [BACK_BUTTON]]}
+
+
+def pay_screen(chat_id):
+    send(chat_id, pay_card(), keyboard=pay_keyboard(), markdown_html=True)
+
+
+def pay_mark(entry, paid=True):
+    """بنعلّم حد إنه دفع (أو بنشيل العلامة)."""
+    key = gate_key(str(entry))
+    if not key:
+        return ""
+    paid_list = GATE.setdefault("paid", [])
+    low = [str(item).lower() for item in paid_list]
+    if paid and key.lower() not in low:
+        paid_list.append(key)
+        gate_save()
+    if not paid and key.lower() in low:
+        GATE["paid"] = [item for item in paid_list if str(item).lower() != key.lower()]
+        gate_save()
+    return key
+
+
+def pay_admin_prompt(chat_id):
+    GATE["pending"][str(chat_id)] = "payok"
+    send(chat_id, "ابعت رقم أو @اليوزر اللي دفع، وأنا أفتح له قسم المنصة.")
+
+
+def pay_admin_mark(chat_id, text):
+    GATE["pending"].pop(str(chat_id), None)
+    key = pay_mark(text)
+    if not key:
+        return send(chat_id, "مش عارف ده. ابعت رقم أو @username.")
+    send(chat_id, "\u2705 قسم المنصة اتفتح لـ %s" % key)
+    if key.isdigit():
+        try:
+            section = find_section(PAY_SECTION)
+            send(int(key), "\u2705 <b>تم الدفع</b>\nقسم المنصة اتفتح لك.",
+                 keyboard=section_keyboard(section) if section else home_keyboard(),
+                 markdown_html=True)
+        except Exception as exc:
+            say("pay notify:", exc)
+    gate_admin_show(chat_id)
+
+
 
 NUMBER_RE = re.compile(r"\[\s*(\d{1,2})\s*\]|^\s*(\d{1,2})[.)\-]\s", re.M)
 
@@ -2503,8 +2658,8 @@ def cmd_help(chat_id):
                   "/list  /run اسم  /del اسم  /last")
 
 
-def cmd_list(chat_id):
-    names = list_scripts()
+def cmd_list(chat_id, hide=None):
+    names = [name for name in list_scripts() if not hide or name not in hide]
     if not names:
         return send_with_scripts(chat_id, "مفيش سكريبتات لسه.")
     shown = ", ".join(names[:MAX_LIST])
@@ -2661,6 +2816,8 @@ def handle_callback(cb):
         section = find_section(data[4:])
         if section is None:
             return
+        if section.get("key") == PAY_SECTION and pay_guard(chat_id, user):
+            return
         return show(section_keyboard(section))
     if data.startswith("op:"):
         item = find_operator(data[3:])
@@ -2674,7 +2831,7 @@ def handle_callback(cb):
             page = int(data[4:])
         except ValueError:
             page = 0
-        return show(scripts_keyboard(page))
+        return show(scripts_keyboard(page, hide=pay_hidden(user)))
     if data.startswith("ans:"):
         if not (SESSION.get("active") and SESSION.get("waiting")):
             return send(chat_id, "مفيش سؤال مستني رد دلوقتي.")
@@ -2688,7 +2845,7 @@ def handle_callback(cb):
             page = int(data[5:])
         except ValueError:
             page = 0
-        return show(scripts_keyboard(page))
+        return show(scripts_keyboard(page, hide=pay_hidden(user)))
     if data.startswith("del:"):
         if not admin:
             return send(chat_id, "المسح للأدمن بس.")
@@ -2715,6 +2872,8 @@ def handle_callback(cb):
     name = clean_name(data[4:])
     if not name:
         return send(chat_id, "اسم السكريبت مش صح.")
+    if name in pay_scripts() and pay_guard(chat_id, user):
+        return
     if not admin:
         notify_owner_use(user, "شغّل سكريبت: %s" % name)
     source, _sha = read_script(name)
@@ -2770,13 +2929,16 @@ def handle(msg):
             ev.set()
         return
 
-    # الأدمن بيضيف حد للصلاحيات: الرسالة الجاية هي الرقم أو اليوزر
+    # الأدمن بيضيف حد للصلاحيات أو بيأكد دفع: الرسالة الجاية هي الرقم أو اليوزر
     if admin and gate_admin_pending(chat_id):
         if text.lower() in ("/cancel", "/stop"):
             gate_admin_cancel(chat_id)
             return
         if text:
+            if GATE["pending"].get(str(chat_id)) == "payok":
+                return pay_admin_mark(chat_id, text)
             return gate_admin_add(chat_id, text)
+
 
     doc = msg.get("document")
     if doc:
@@ -2803,12 +2965,14 @@ def handle(msg):
     elif cmd == "/help":
         cmd_help(chat_id)
     elif cmd == "/list":
-        cmd_list(chat_id)
+        cmd_list(chat_id, pay_hidden(user))
     elif cmd == "/save":
         if not admin:
             return send(chat_id, "الحفظ للأدمن بس.")
         cmd_save(chat_id, rest)
     elif cmd == "/run":
+        if clean_name(rest) in pay_scripts() and pay_guard(chat_id, user):
+            return
         cmd_run(chat_id, rest)
     elif cmd == "/del":
         if not admin:
