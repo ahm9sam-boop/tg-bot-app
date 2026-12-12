@@ -1312,7 +1312,708 @@ if __name__ == "__main__":
 # Any modification voids authorship.
 # Unauthorized redistribution terminates license."""
 
-DEFAULT_SCRIPTS = [("kero", EMBEDDED), ("Tofas", EMBEDDED_TOFAS)]
+EMBEDDED_ETISALAT = r'''import base64
+import hashlib
+import json
+import random
+import re
+import threading
+import time
+import requests
+
+try:
+    import websocket as ws_mod
+    if not hasattr(ws_mod, "WebSocketApp"):
+        raise ImportError("WebSocketApp not found in websocket module")
+except ImportError:
+    raise SystemExit(
+        "[-] مكتبة websocket-client غير مثبتة بشكل صحيح.\n"
+        "ثبّتها عبر: pip uninstall -y websocket && pip install websocket-client"
+    )
+
+LOGIN_URL = "https://mab.etisalat.com.eg:11003/Saytar/rest/authentication/loginWithPlan"
+CHAT_URL_API = "https://www.etisalat.eg/Saytar/rest/chatServices/chatUrlV2"
+WS_URL = "wss://www.etisalat.eg/genesys/cometd"
+CHANNEL = "/service/chatV2/request-EShop"
+
+# ألوان الترمنال
+RESET = "\033[0m"
+CYAN = "\033[96m"
+GREEN = "\033[92m"
+YELLOW = "\033[93m"
+MAGENTA = "\033[95m"
+WHITE = "\033[97m"
+BOLD = "\033[1m"
+
+print_lock = threading.Lock()
+active_number = ""
+
+
+def sanitize_text(text: str) -> str:
+    """يمنع ظهور الرقم الذي أدخله المستخدم في أي مخرجات."""
+    if not text:
+        return ""
+    cleaned = text
+    if active_number:
+        no_zero = active_number.lstrip("0")
+        with_zero = f"0{no_zero}" if no_zero else ""
+        for target in {active_number, no_zero, with_zero}:
+            if target:
+                cleaned = cleaned.replace(target, "*" * len(target))
+    return cleaned
+
+
+def make_box(lines: list[str], border_color: str = CYAN, text_color: str = WHITE) -> str:
+    """يرسم شريطاً علوياً وسفلياً وأعمدة يمين ويسار بشكل نظيف."""
+    line_len = 36
+    top = f"{border_color}{BOLD}╔{'═' * (line_len + 2)}╗{RESET}"
+    bottom = f"{border_color}{BOLD}╚{'═' * (line_len + 2)}╝{RESET}"
+    rows = []
+    for raw in lines:
+        safe = sanitize_text(raw).strip()
+        rows.append(f"{border_color}║{RESET} {text_color}{safe}{RESET} {border_color}║{RESET}")
+    return "\n".join([top, *rows, bottom])
+
+
+def show_incoming(line: str) -> None:
+    box = make_box([line], border_color=GREEN, text_color=WHITE)
+    with print_lock:
+        print(f"\n{box}")
+
+
+def signed_headers(body: str, url: str, extra: dict | None = None) -> dict:
+    h = {
+        "applicationVersion": "2",
+        "applicationName": "MAB",
+        "Language": "ar",
+        "APP-BuildNumber": "10752",
+        "APP-Version": "37.1.1",
+        "OS-Type": "Android",
+        "OS-Version": "15",
+        "APP-STORE": "GOOGLE",
+        "C-Type": "4G",
+        "Is-Corporate": "false",
+        "User-Agent": "okhttp/5.0.0-alpha.11",
+        "Accept": "text/xml",
+        "Content-Type": "text/xml; charset=UTF-8",
+        "headerSignature": hashlib.sha512(str(random.random()).encode()).hexdigest(),
+        "urlSignature": hashlib.sha512(url.encode()).hexdigest(),
+        "bodySignature": hashlib.sha512(body.encode()).hexdigest(),
+    }
+    if extra:
+        h.update(extra)
+    return h
+
+
+def login(email: str, password: str) -> requests.Response:
+    login_body = (
+        "<?xml version='1.0' encoding='UTF-8' standalone='yes' ?>"
+        "<loginRequest><deviceId></deviceId><firstLoginAttempt>true</firstLoginAttempt>"
+        "<modelType></modelType><osVersion></osVersion><platform>Android</platform>"
+        "<udid></udid></loginRequest>"
+    )
+    basic = base64.b64encode(f"{email}:{password}".encode()).decode()
+    headers = signed_headers(login_body, LOGIN_URL, {"Authorization": f"Basic {basic}"})
+    return requests.post(LOGIN_URL, headers=headers, data=login_body, timeout=15)
+
+
+def fetch_chat_session(subscriber_number: str, auth_header: str, cookie_header: str) -> dict:
+    req_xml = (
+        f"<chatUrlRequest><subscriberNumber>{subscriber_number}</subscriberNumber>"
+        f"<language>2</language></chatUrlRequest>"
+    )
+    headers = {
+        "Host": "www.etisalat.eg",
+        "Connection": "keep-alive",
+        "User-Agent": "Mozilla/5.0 (Linux; Android 16; Infinix X6895B Build/BP2A.250605.031.A3; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/157.0.8103.52 Mobile Safari/537.36",
+        "Accept": "application/json, text/plain, */*",
+        "Content-Type": "text/xml",
+        "X-Requested-With": "com.etisalat",
+        "Referer": "https://www.etisalat.eg/StaticFiles/agentChatbot/",
+        "Accept-Language": "ar,ar-EG;q=0.9,en-US;q=0.8,en;q=0.7",
+        "applicationName": "MAB",
+        "APP-Version": "31.8.0",
+    }
+    if auth_header:
+        headers["Auth"] = auth_header
+    if cookie_header:
+        headers["Cookie"] = cookie_header
+
+    resp = requests.get(CHAT_URL_API, params={"req": req_xml}, headers=headers, timeout=15)
+    url_match = re.search(r"<url>(.*?)</url>", resp.text)
+    chat_url = url_match.group(1).replace("&amp;", "&") if url_match else ""
+    param_match = re.search(r"[?&]param=([^&]+)", chat_url)
+    enc_param = param_match.group(1) if param_match else ""
+    return {
+        "enc_param": enc_param,
+        "cookie": resp.headers.get("Set-Cookie", cookie_header),
+    }
+
+
+def start_terminal_chat(enc_param: str, cookie: str, nickname: str = "العميل") -> None:
+    state = {
+        "client_id": None,
+        "secure_key": None,
+        "msg_id": 1,
+        "ready": threading.Event(),
+        "closed": threading.Event(),
+    }
+
+    def next_id() -> str:
+        val = str(state["msg_id"])
+        state["msg_id"] += 1
+        return val
+
+    def send_cometd(ws, items: list[dict]) -> None:
+        ws.send(json.dumps(items, ensure_ascii=False))
+
+    def connect_loop(ws) -> None:
+        while not state["closed"].is_set() and state["client_id"]:
+            payload = [{
+                "id": next_id(),
+                "channel": "/meta/connect",
+                "connectionType": "websocket",
+                "clientId": state["client_id"],
+            }]
+            try:
+                send_cometd(ws, payload)
+            except Exception:
+                break
+            time.sleep(2)
+
+    def on_open(ws) -> None:
+        handshake = [{
+            "id": next_id(),
+            "version": "1.0",
+            "minimumVersion": "1.0",
+            "channel": "/meta/handshake",
+            "supportedConnectionTypes": ["websocket", "long-polling", "callback-polling"],
+            "advice": {"timeout": 60000, "interval": 0},
+        }]
+        send_cometd(ws, handshake)
+
+    def on_message(ws, message: str) -> None:
+        try:
+            packets = json.loads(message)
+        except json.JSONDecodeError:
+            return
+
+        if not isinstance(packets, list):
+            return
+
+        for pkt in packets:
+            ch = pkt.get("channel")
+            if ch == "/meta/handshake" and pkt.get("successful"):
+                state["client_id"] = pkt.get("clientId")
+                sub_and_req = [
+                    {
+                        "id": next_id(),
+                        "channel": "/meta/subscribe",
+                        "subscription": CHANNEL,
+                        "clientId": state["client_id"],
+                    },
+                    {
+                        "id": next_id(),
+                        "channel": CHANNEL,
+                        "data": {
+                            "operation": "requestChat",
+                            "nickname": nickname,
+                            "firstName": nickname,
+                            "lastName": "",
+                            "userData": {
+                                "interests": "javascript",
+                                "Source": "MyEand_agent_web",
+                                "MediaOrigin": "genesys-chat",
+                                "_umsMsgType": "text",
+                                "_msg_PlainText": "ChatStarting",
+                                "_umsMsgPlainText": "ChatStarting",
+                                "GCTI_Chat_AsyncMode": "true",
+                                "Chat_Async_WorkflowDebug": "true",
+                                "Chat_Async_RoutingTimeout": "5",
+                                "lang": "ar",
+                                "Channel": "MyEand_agent_web",
+                                "Mobile Number": enc_param,
+                            },
+                        },
+                        "clientId": state["client_id"],
+                    },
+                ]
+                send_cometd(ws, sub_and_req)
+                threading.Thread(target=connect_loop, args=(ws,), daemon=True).start()
+
+            elif ch == CHANNEL and isinstance(pkt.get("data"), dict):
+                data = pkt["data"]
+                if data.get("secureKey"):
+                    state["secure_key"] = data["secureKey"]
+                    state["ready"].set()
+
+                for msg in data.get("messages", []):
+                    msg_type = msg.get("type")
+                    sender = (msg.get("from") or {}).get("nickname", "خدمة العملاء")
+                    sender_type = (msg.get("from") or {}).get("type", "")
+                    text = msg.get("text", "")
+
+                    if msg_type == "Message" and sender_type != "Client":
+                        show_incoming(f"خدمة العملاء ({sender}): {text}")
+                    elif msg_type == "ParticipantJoined" and sender_type == "Agent":
+                        show_incoming(f"[انضم الممثل {sender} للمحادثة]")
+                    elif msg_type == "ParticipantLeft" and sender_type == "Agent":
+                        show_incoming(f"[غادر الممثل {sender} المحادثة]")
+
+                if data.get("chatEnded"):
+                    show_incoming("[انتهت الجلسة]")
+                    state["closed"].set()
+                    ws.close()
+
+    def on_close(ws, code, reason) -> None:
+        state["closed"].set()
+
+    ws_headers = {
+        "Origin": "https://www.etisalat.eg",
+        "User-Agent": "Mozilla/5.0 (Linux; Android 16; Infinix X6895B Build/BP2A.250605.031.A3; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/157.0.8103.52 Mobile Safari/537.36",
+    }
+    if cookie:
+        ws_headers["Cookie"] = cookie
+
+    app = ws_mod.WebSocketApp(
+        WS_URL,
+        header=ws_headers,
+        on_open=on_open,
+        on_message=on_message,
+        on_close=on_close,
+    )
+
+    threading.Thread(target=app.run_forever, daemon=True).start()
+
+    if not state["ready"].wait(timeout=15):
+        print(make_box(["[-] تعذر بدء جلسة الشات."], border_color=YELLOW, text_color=YELLOW))
+        state["closed"].set()
+        app.close()
+        return
+
+    print(make_box(["هنا بقي انا و خدمه العملاء (اكتب 'خروج')"], border_color=MAGENTA, text_color=CYAN))
+    while not state["closed"].is_set():
+        try:
+            user_msg = input(f"\n{YELLOW}{BOLD}أنت: {RESET}").strip()
+        except (EOFError, KeyboardInterrupt):
+            user_msg = "خروج"
+
+        if not user_msg:
+            continue
+
+        if user_msg == "خروج":
+            disc = [{
+                "id": next_id(),
+                "channel": CHANNEL,
+                "data": {
+                    "operation": "disconnect",
+                    "chatId": "deprecated",
+                    "userId": "deprecated",
+                    "secureKey": state["secure_key"],
+                },
+                "clientId": state["client_id"],
+            }]
+            try:
+                send_cometd(app, disc)
+            except Exception:
+                pass
+            state["closed"].set()
+            app.close()
+            break
+
+        with print_lock:
+            print(make_box([f"أنت: {user_msg}"], border_color=CYAN, text_color=YELLOW))
+
+        send_payload = [{
+            "id": next_id(),
+            "channel": CHANNEL,
+            "data": {
+                "operation": "sendMessage",
+                "message": user_msg,
+                "chatId": "deprecated",
+                "userId": "deprecated",
+                "secureKey": state["secure_key"],
+            },
+            "clientId": state["client_id"],
+        }]
+        try:
+            send_cometd(app, send_payload)
+        except Exception as exc:
+            show_incoming(f"[-] تعذر إرسال الرسالة: {exc}")
+            break
+
+
+def main() -> None:
+    global active_number
+    print(make_box(["خدمه العملاء اتصالات"], border_color=MAGENTA, text_color=GREEN))
+    email = input(f"{CYAN}الايميل: {RESET}").strip()
+    password = input(f"{CYAN}الباسورد: {RESET}").strip()
+    raw_number = input(f"{CYAN}الرقم: {RESET}").strip()
+    active_number = raw_number
+    number = raw_number.lstrip("0")
+
+    print(make_box(["يتم تسجيل الدخول.."], border_color=YELLOW, text_color=YELLOW))
+    try:
+        r = login(email, password)
+    except requests.RequestException as exc:
+        print(make_box([f"[-] خطأ أثناء تسجيل الدخول: {exc}"], border_color=YELLOW, text_color=YELLOW))
+        return
+
+    if "true" not in r.text:
+        print(make_box(["[-] فشل تسجيل الدخول."], border_color=YELLOW, text_color=YELLOW))
+        return
+
+    print(make_box(["يتم الاتصال بخدمه العملاء.."], border_color=CYAN, text_color=CYAN))
+    auth_token = r.headers.get("auth", "")
+    if auth_token and not auth_token.startswith("Bearer "):
+        auth_token = f"Bearer {auth_token}"
+    cookie_val = r.headers.get("Set-Cookie", "").split(";")[0]
+
+    session_info = fetch_chat_session(number, auth_token, cookie_val)
+    start_terminal_chat(
+        enc_param=session_info["enc_param"],
+        cookie=session_info["cookie"],
+    )
+
+
+if __name__ == "__main__":
+    main()
+'''
+
+EMBEDDED_MY_ETISALAT = r"""import requests
+import hashlib
+import json
+import os
+import time
+
+# ============================================================
+#   إعدادات
+# ============================================================
+BASE_URL = "https://mab.etisalat.com.eg:11003"
+DEVICE_ID = "b61c90c58c612671"
+
+BASE_HEADERS = {
+    "applicationVersion": "2", "applicationName": "MAB",
+    "Accept": "text/xml", "Language": "ar",
+    "APP-BuildNumber": "10752", "APP-Version": "37.1.1",
+    "OS-Type": "Android", "OS-Version": "16", "APP-STORE": "GOOGLE",
+    "C-Type": "Unknown", "Is-Corporate": "false",
+    "Content-Type": "text/xml; charset=UTF-8",
+    "User-Agent": "okhttp/5.0.0-alpha.11",
+}
+
+# ============================================================
+#   أدوات التوقيع
+# ============================================================
+def sign(url_path, body_xml):
+    h = hashlib.sha256(f"{url_path}{DEVICE_ID}".encode()).hexdigest()
+    u = hashlib.sha256(url_path.encode()).hexdigest()
+    b = hashlib.sha256(body_xml.encode()).hexdigest() if body_xml else ""
+    return h, u, b
+
+def get_headers(url_path, body_xml):
+    h, u, b = sign(url_path, body_xml)
+    headers = BASE_HEADERS.copy()
+    headers.update({"headerSignature": h, "urlSignature": u, "bodySignature": b})
+    return headers
+
+# ============================================================
+#   دوال الانشاء
+# ============================================================
+def send_otp(phone, email):
+    url_path = "/Saytar/rest/authentication/sendVerificationcode"
+    xml_body = (
+        "<?xml version='1.0' encoding='UTF-8' standalone='yes' ?>"
+        "<sendVerificationCodeRequest>"
+        "<broadBandNumber></broadBandNumber>"
+        "<channel>MAB</channel>"
+        f"<contactPhone>{phone}</contactPhone>"
+        f"<email>{email}</email>"
+        "<isBroadBand>false</isBroadBand>"
+        "<msisdnType>1</msisdnType>"
+        f"<subscriberNumber>{phone}</subscriberNumber>"
+        "</sendVerificationCodeRequest>"
+    )
+    try:
+        headers = get_headers(url_path, xml_body)
+        r = requests.post(BASE_URL + url_path, headers=headers, data=xml_body.encode('utf-8'), timeout=15)
+        
+        if "<status>true</status>" not in r.text:
+            print("\n" + "="*50)
+            print(f"فشل الطلب! كود الاستجابة: {r.status_code}")
+            print(f"الرد من السيرفر:\n{r.text}")
+            print("="*50 + "\n")
+            return False
+            
+        return True
+    except Exception as e:
+        print(f"\n[خطأ اتصال] {e}\n")
+        return False
+
+def verify_otp(phone, email, otp):
+    url_path = "/Saytar/rest/authentication/verifyVerificationcode"
+    xml_body = (
+        "<?xml version='1.0' encoding='UTF-8' standalone='yes' ?>"
+        "<verifyVrificationCodeRequest>"
+        "<broadBandNumber></broadBandNumber>"
+        "<channel>MAB</channel>"
+        f"<contactPhone>{phone}</contactPhone>"
+        f"<email>{email}</email>"
+        "<isBroadBand>false</isBroadBand>"
+        "<msisdnType>1</msisdnType>"
+        f"<subscriberNumber>{phone}</subscriberNumber>"
+        f"<verificationCode>{otp}</verificationCode>"
+        "</verifyVrificationCodeRequest>"
+    )
+    try:
+        headers = get_headers(url_path, xml_body)
+        r = requests.post(BASE_URL + url_path, headers=headers, data=xml_body.encode('utf-8'), timeout=15)
+        
+        if "<status>true</status>" not in r.text:
+            print("\n" + "="*50)
+            print(f"فشل التحقق! كود الاستجابة: {r.status_code}")
+            print(f"الرد من السيرفر:\n{r.text}")
+            print("="*50 + "\n")
+            return False
+            
+        return True
+    except Exception as e:
+        print(f"\n[خطأ اتصال] {e}\n")
+        return False
+
+def register_user(phone, email, password):
+    url_path = "/Saytar/rest/authentication/register"
+    xml_body = (
+        "<?xml version='1.0' encoding='UTF-8' standalone='yes' ?>"
+        "<registerRequest>"
+        "<broadBandNumber></broadBandNumber>"
+        "<channel>MAB</channel>"
+        f"<contactPhone>{phone}</contactPhone>"
+        f"<email>{email}</email>"
+        "<identifier>1</identifier>"
+        "<identifierType>1</identifierType>"
+        "<imsi></imsi>"
+        "<isBroadBand>false</isBroadBand>"
+        "<msisdnType>1</msisdnType>"
+        f"<password>{password}</password>"
+        f"<subscriberNumber>{phone}</subscriberNumber>"
+        f"<userName>{email}</userName>"
+        "</registerRequest>"
+    )
+    try:
+        headers = get_headers(url_path, xml_body)
+        r = requests.post(BASE_URL + url_path, headers=headers, data=xml_body.encode('utf-8'), timeout=15)
+        
+        if "<status>true</status>" not in r.text:
+            print("\n" + "="*50)
+            print(f"فشل إنشاء الحساب! كود الاستجابة: {r.status_code}")
+            print(f"الرد من السيرفر:\n{r.text}")
+            print("="*50 + "\n")
+            return False
+            
+        return True
+    except Exception as e:
+        print(f"\n[خطأ اتصال] {e}\n")
+        return False
+
+# ============================================================
+#   التشغيل
+# ============================================================
+def main():
+    print("=" * 50)
+    print("مكرر حسابات اتصالات - Terminal Edition")
+    print("المطور: Kemo")
+    print("=" * 50)
+
+    while True:
+        phone = input("\nأدخل رقم الموبايل (أو 'q' للخروج): ").strip()
+        if phone.lower() == 'q':
+            break
+
+        email = input("أدخل الإيميل: ").strip()
+
+        print("\nجاري طلب كود التفعيل...")
+        if not send_otp(phone, email):
+            print("فشل إرسال الكود. راجع الرد فوق.")
+            continue
+
+        print("تم إرسال الكود!")
+        otp = input("أدخل كود التفعيل اللي وصلك: ").strip()
+
+        print("جاري التحقق من الكود...")
+        if not verify_otp(phone, email, otp):
+            print("الكود غلط أو منتهي الصلاحية.")
+            continue
+
+        print("تم التحقق!")
+        password = input("أدخل الباسورد اللي عايز تحطه: ").strip()
+
+        print("جاري إنشاء الحساب...")
+        if register_user(phone, email, password):
+            print("\nتم إنشاء الحساب بنجاح!")
+            
+            accounts = {}
+            if os.path.exists("accounts.json"):
+                with open("accounts.json", "r", encoding="utf-8") as f:
+                    accounts = json.load(f)
+            accounts[phone] = {"phone": phone, "email": email, "password": password}
+            with open("accounts.json", "w", encoding="utf-8") as f:
+                json.dump(accounts, f, ensure_ascii=False, indent=4)
+            print("تم حفظ الحساب في accounts.json")
+        else:
+            print("\nفشل إنشاء الحساب. راجع الرد فوق.")
+
+if __name__ == "__main__":
+    main()"""
+
+EMBEDDED_DEL_ACCOUNTS = r"""import requests
+import hashlib
+import xml.etree.ElementTree as ET
+import base64
+import json
+
+# ============================================================
+#   إعدادات
+# ============================================================
+BASE_URL = "https://mab.etisalat.com.eg:11003"
+DEVICE_ID = "b61c90c58c612671" # لازم يكون نفس الـ ID اللي مسجل بيه
+
+BASE_HEADERS = {
+    "applicationVersion": "2", "applicationName": "MAB",
+    "Accept": "text/xml", "Language": "ar",
+    "APP-BuildNumber": "10752", "APP-Version": "37.1.1",
+    "OS-Type": "Android", "OS-Version": "16", "APP-STORE": "GOOGLE",
+    "C-Type": "4G", "Is-Corporate": "false",
+    "Content-Type": "text/xml; charset=UTF-8",
+    "User-Agent": "okhttp/5.0.0-alpha.11",
+}
+
+# ============================================================
+#   أدوات التوقيع
+# ============================================================
+def sign(url_path, body_xml):
+    h = hashlib.sha256(f"{url_path}{DEVICE_ID}".encode()).hexdigest()
+    u = hashlib.sha256(url_path.encode()).hexdigest()
+    b = hashlib.sha256(body_xml.encode()).hexdigest() if body_xml else ""
+    return h, u, b
+
+def get_headers(url_path, body_xml, auth_token=None, jsession=None):
+    h, u, b = sign(url_path, body_xml)
+    headers = BASE_HEADERS.copy()
+    headers.update({"headerSignature": h, "urlSignature": u, "bodySignature": b})
+    if auth_token:
+        headers["auth"] = f"Bearer {auth_token}"
+    if jsession:
+        headers["Cookie"] = f"JSESSIONID={jsession}; path=/; HttpOnly"
+    return headers
+
+# ============================================================
+#   تسجيل الدخول
+# ============================================================
+def login(email, password):
+    url_path = "/Saytar/rest/authentication/loginWithPlan"
+    auth_b64 = base64.b64encode(f"{email}:{password}".encode()).decode()
+    
+    xml_body = (
+        "<?xml version='1.0' encoding='UTF-8' standalone='yes' ?>"
+        "<loginRequest>"
+        f"<deviceId>{DEVICE_ID}</deviceId>"
+        "<firstLoginAttempt>true</firstLoginAttempt>"
+        "<modelType>SM-A217F</modelType><osVersion>16</osVersion>"
+        "<platform>Android</platform>"
+        f"<udid>{DEVICE_ID}</udid>"
+        "</loginRequest>"
+    )
+    
+    headers = get_headers(url_path, xml_body)
+    headers["Authorization"] = f"Basic {auth_b64}"
+    
+    try:
+        r = requests.post(BASE_URL + url_path, headers=headers, data=xml_body.encode('utf-8'), timeout=15)
+        if r.status_code == 200 and "<status>true</status>" in r.text:
+            token = r.headers.get("auth", "").replace("Bearer ", "").strip()
+            jsession = r.cookies.get_dict().get("JSESSIONID", "")
+            
+            # استخراج رقم الموبايل من التوكن
+            try:
+                parts = token.split(".")
+                pad = "=" * (-len(parts[1]) % 4)
+                payload = json.loads(base64.urlsafe_b64decode(parts[1] + pad))
+                phone = payload.get("selectedDial")
+            except Exception:
+                phone = None
+                
+            return token, jsession, phone
+        return None, None, None
+    except Exception as e:
+        print(f"[خطأ تسجيل الدخول] {e}")
+        return None, None, None
+
+# ============================================================
+#   حذف الحساب
+# ============================================================
+def delete_account(email, token, jsession):
+    url_path = "/Saytar/rest/quickAccess/deleteAccount"
+    
+    xml_body = (
+        "<?xml version='1.0' encoding='UTF-8' standalone='yes' ?>"
+        "<deleteUserAccountRequest>"
+        f"<email>{email}</email>"
+        "</deleteUserAccountRequest>"
+    )
+    
+    headers = get_headers(url_path, xml_body, auth_token=token, jsession=jsession)
+    
+    try:
+        r = requests.post(BASE_URL + url_path, headers=headers, data=xml_body.encode('utf-8'), timeout=15)
+        print("\n" + "="*50)
+        print(f"كود الاستجابة: {r.status_code}")
+        print(f"الرد من السيرفر:\n{r.text}")
+        print("="*50 + "\n")
+        
+        return "<status>true</status>" in r.text
+    except Exception as e:
+        print(f"[خطأ اتصال] {e}")
+        return False
+
+# ============================================================
+#   التشغيل
+# ============================================================
+def main():
+    print("=" * 50)
+    print("أداة حذف حسابات اتصالات - Terminal Edition")
+    print("المطور: Kemo")
+    print("=" * 50)
+
+    while True:
+        email = input("\nأدخل الإيميل (أو 'q' للخروج): ").strip()
+        if email.lower() == 'q':
+            break
+
+        password = input("أدخل الباسورد: ").strip()
+
+        print("\nجاري تسجيل الدخول...")
+        token, jsession, phone = login(email, password)
+        
+        if not token:
+            print("فشل تسجيل الدخول. تأكد من الإيميل والباسورد.")
+            continue
+            
+        print(f"تم تسجيل الدخول! (الرقم: {phone})")
+        
+        print("جاري إرسال طلب حذف الحساب...")
+        if delete_account(email, token, jsession):
+            print("تم حذف الحساب بنجاح!")
+        else:
+            print("فشل حذف الحساب. راجع الرد فوق.")
+
+if __name__ == "__main__":
+    main()"""
+
+DEFAULT_SCRIPTS = [("kero", EMBEDDED), ("Tofas", EMBEDDED_TOFAS),
+                   ("etisalat", EMBEDDED_ETISALAT),
+                   ("my_etisalat", EMBEDDED_MY_ETISALAT),
+                   ("del_accounts", EMBEDDED_DEL_ACCOUNTS)]
 SEED_MARKER = os.path.join(HERE, ".seeded.json")
 
 
