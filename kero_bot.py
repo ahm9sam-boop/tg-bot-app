@@ -10,9 +10,11 @@
 جانب الملف. التوكن مش مكتوب جوه الملف ومش بيتبعت في الشات.
 """
 
+import ast
 import base64
 import builtins
 import html
+import importlib.util
 import ctypes
 import io
 import json
@@ -20,6 +22,7 @@ import os
 import queue
 import re
 import sys
+import subprocess
 import threading
 import time
 import traceback
@@ -2089,10 +2092,16 @@ def mark_collected_today(phone):
 # تثبيت المكتبات الناقصة فقط
 def install_dependencies():
     required = {"requests": "requests"}
-    missing = [
-        package for module, package in required.items()
-        if importlib.util.find_spec(module) is None
-    ]
+    def module_available(module):
+        if module in sys.modules:
+            return True
+        try:
+            return importlib.util.find_spec(module) is not None
+        except Exception:
+            return module in sys.modules
+
+    missing = [package for module, package in required.items()
+               if not module_available(module)]
     if not missing:
         return
     print("🔧 تثبيت المكتبات الناقصة:", ", ".join(missing))
@@ -2101,8 +2110,7 @@ def install_dependencies():
             [sys.executable, "-m", "pip", "install", "--disable-pip-version-check", *missing]
         )
     except Exception as exc:
-        print("❌ تعذر تثبيت المكتبات:", exc)
-        raise SystemExit(1)
+        print("❌ تعذر تثبيت المكتبات، هكمل تشغيل السكريبت:", exc)
 
 install_dependencies()
 import requests
@@ -4024,6 +4032,65 @@ def live_stop():
         except Exception:
             pass
 
+# Pip installs are deliberately allow-listed: imports from user scripts are
+# never passed as arbitrary distribution names to pip.
+_SAFE_DISTRIBUTIONS = {
+    "requests": "requests", "bs4": "beautifulsoup4", "PIL": "Pillow",
+    "yaml": "PyYAML", "Crypto": "pycryptodome", "dateutil": "python-dateutil",
+    "websocket": "websocket-client", "rich": "rich", "numpy": "numpy",
+    "pandas": "pandas", "lxml": "lxml", "selenium": "selenium",
+    "playwright": "playwright", "dotenv": "python-dotenv",
+    "fake_useragent": "fake-useragent", "colorama": "colorama",
+}
+
+
+def ensure_script_dependencies(source):
+    """Install only known missing imports, and never block script execution on checks."""
+    try:
+        tree = ast.parse(source)
+    except Exception:
+        return
+    modules = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            modules.update(alias.name.split(".", 1)[0] for alias in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            modules.add(node.module.split(".", 1)[0])
+    missing = []
+    stdlib = getattr(sys, "stdlib_module_names", set())
+    for module in sorted(modules):
+        if module in stdlib or module in sys.modules:
+            continue
+        package = _SAFE_DISTRIBUTIONS.get(module)
+        if not package:
+            continue
+        try:
+            found = importlib.util.find_spec(module)
+        except Exception:
+            # Some on-device stand-ins are loaded in sys.modules without __spec__.
+            if module in sys.modules:
+                continue
+            found = None
+        if found is None:
+            missing.append(package)
+    packages = list(dict.fromkeys(missing))
+    if not packages:
+        return
+    try:
+        result = subprocess.run(
+            [sys.executable, "-m", "pip", "install", "--user",
+             "--disable-pip-version-check"] + packages,
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            text=True, timeout=120, check=False)
+        if result.returncode != 0:
+            say("تعذر تثبيت بعض مكتبات السكريبت، هحاول أشغله عادي.")
+    except Exception:
+        try:
+            say("فحص مكتبات السكريبت فشل، هحاول أشغله عادي.")
+        except Exception:
+            pass
+
+
 class Cancelled(Exception):
     pass
 
@@ -4115,6 +4182,7 @@ class Runner(object):
         live_start(lambda method, params: self.telegram.call(method, **params), chat_id)
         try:
             _install_stand_ins()
+            ensure_script_dependencies(source)
             old_stdout, old_stdin, old_input = sys.stdout, sys.stdin, builtins.input
             self.tee = Tee()
             sys.stdout = self.tee

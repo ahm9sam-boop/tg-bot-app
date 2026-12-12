@@ -16,14 +16,17 @@
 بتضيع لو الخدمة عملت ريستارت. البوت بيرد على صاحب البوت بس، وأي حد تاني بيتجاهله.
 """
 
+import ast
 import base64
 import builtins
 import html
+import importlib.util
 import io
 import json
 import os
 import re
 import sys
+import subprocess
 import threading
 import time
 import traceback
@@ -1924,10 +1927,69 @@ def _watch(proc):
         time.sleep(0.2)
 
 
+# Pip installs are deliberately allow-listed: imports from user scripts are
+# never passed as arbitrary distribution names to pip.
+_SAFE_DISTRIBUTIONS = {
+    "requests": "requests", "bs4": "beautifulsoup4", "PIL": "Pillow",
+    "yaml": "PyYAML", "Crypto": "pycryptodome", "dateutil": "python-dateutil",
+    "websocket": "websocket-client", "rich": "rich", "numpy": "numpy",
+    "pandas": "pandas", "lxml": "lxml", "selenium": "selenium",
+    "playwright": "playwright", "dotenv": "python-dotenv",
+    "fake_useragent": "fake-useragent", "colorama": "colorama",
+}
+
+
+def ensure_script_dependencies(source):
+    """Install only known missing imports, and never block script execution on checks."""
+    try:
+        tree = ast.parse(source)
+    except Exception:
+        return
+    modules = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            modules.update(alias.name.split(".", 1)[0] for alias in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            modules.add(node.module.split(".", 1)[0])
+    missing = []
+    stdlib = getattr(sys, "stdlib_module_names", set())
+    for module in sorted(modules):
+        if module in stdlib or module in sys.modules:
+            continue
+        package = _SAFE_DISTRIBUTIONS.get(module)
+        if not package:
+            continue
+        try:
+            found = importlib.util.find_spec(module)
+        except Exception:
+            # Some on-device stand-ins are loaded in sys.modules without __spec__.
+            if module in sys.modules:
+                continue
+            found = None
+        if found is None:
+            missing.append(package)
+    packages = list(dict.fromkeys(missing))
+    if not packages:
+        return
+    try:
+        result = subprocess.run(
+            [sys.executable, "-m", "pip", "install", "--user",
+             "--disable-pip-version-check"] + packages,
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            text=True, timeout=120, check=False)
+        if result.returncode != 0:
+            say("تعذر تثبيت بعض مكتبات السكريبت، هحاول أشغله عادي.")
+    except Exception:
+        try:
+            say("فحص مكتبات السكريبت فشل، هحاول أشغله عادي.")
+        except Exception:
+            pass
+
+
 def run_code(name, source, chat_id=None):
     """يشغّل السكريبت في عملية منفصلة: مخرجاته مقصوصة، وinput بيترد من الشات."""
+    ensure_script_dependencies(source)
     import shutil
-    import subprocess
     import tempfile
 
     tmpdir = tempfile.mkdtemp(prefix="tgscript_")
