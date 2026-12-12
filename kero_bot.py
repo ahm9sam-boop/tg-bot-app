@@ -3146,13 +3146,15 @@ def two_per_row(buttons):
     return rows
 
 
-def home_keyboard():
+def home_keyboard(admin=False):
     """قائمة الأقسام: الأقسام، كل السكريبتات، تواصل، إضافة، ورجوع للترحيب."""
     rows = [[{"text": section["label"], "callback_data": "sec:" + section["key"]}]
             for section in MENU]
     rows.append([ALL_BUTTON])
     rows.append([CONTACT_BUTTON])
     rows.append([ADD_BUTTON])
+    if admin:
+        rows.append([ADMIN_BUTTON])
     return {"inline_keyboard": rows}
 
 
@@ -3309,7 +3311,7 @@ def forward_to_owner(telegram, owner, chat_id, user, msg):
 
 # =====================================================================
 # بوابة الاشتراك
-# صاحب البوت وأي حد في الوايت ليست بيدخلوا على طول.
+# صاحب البوت وأي حد في قائمة الصلاحيات بيدخلوا على طول.
 # أي حد تاني: لازم يكون عضو في الجروب، ويجيب ٣ من صحابه يدخلوا من لينكه.
 # =====================================================================
 
@@ -3319,12 +3321,14 @@ GATE_TARGET = 3
 GATE_STATE_PATH = os.path.join(HERE, "gate_state.json")
 GATE_CACHE = 300        # ثانية قبل ما نسأل تيليجرام تاني على العضوية
 GATE_ADMINS = {7210224752}
-GATE = {"loaded": False, "users": {}, "bot": "", "extra": set()}
+GATE = {"loaded": False, "users": {}, "allowed": [], "bot": "", "pending": {},
+        "extra": set()}
 AR_DIGITS = str.maketrans("0123456789", "\u0660\u0661\u0662\u0663\u0664\u0665\u0666\u0667\u0668\u0669")
 
 JOIN_BUTTON = {"text": "\U0001F6AA انضم للجروب", "url": GATE_GROUP_URL}
 CHECK_BUTTON = {"text": "\u2705 تحقق", "callback_data": "gate:check"}
 REFRESH_BUTTON = {"text": "\U0001F504 تحديث", "callback_data": "gate:check"}
+ADMIN_BUTTON = {"text": "\U0001F465 الصلاحيات", "callback_data": "adm:list"}
 
 
 def ar_num(value):
@@ -3345,16 +3349,42 @@ def gate_whitelist(owner):
     return ids
 
 
-def gate_admin(owner, user_id):
-    """الأدمن أو حد في الوايت ليست: بيدخل من غير أي شرط."""
+def gate_key(entry):
+    """شكل موحّد للصلاحية: @username أو رقم."""
+    text = (entry or "").strip()
+    if text.startswith("@"):
+        text = text[1:]
+    if text.isdigit():
+        return text
+    if re.match(r"^[A-Za-z][A-Za-z0-9_]{3,31}$", text):
+        return "@" + text
+    return ""
+
+
+def gate_admin(owner, user):
+    """الأدمن أو حد في قائمة الصلاحيات: بيدخل من غير أي شرط."""
+    if isinstance(user, dict):
+        user_id = user.get("id")
+        username = (user.get("username") or "").strip().lower()
+    else:
+        user_id, username = user, ""
     try:
-        return int(user_id or 0) in gate_whitelist(owner)
+        uid = int(user_id or 0)
     except (TypeError, ValueError):
+        uid = 0
+    if uid and uid in gate_whitelist(owner):
+        return True
+    if not uid and not username:
         return False
+    gate_load()
+    allowed = [str(item).lower() for item in GATE["allowed"]]
+    if uid and str(uid) in allowed:
+        return True
+    return bool(username) and ("@" + username) in allowed
 
 
 def gate_load():
-    """بنقرا العدادات من الملف جانب البوت، فبتفضل بعد أي قفل وفتح."""
+    """بنقرا العدادات والصلاحيات من الملف جانب البوت، فبتفضل بعد أي قفل وفتح."""
     if GATE["loaded"]:
         return
     GATE["loaded"] = True
@@ -3366,13 +3396,17 @@ def gate_load():
     users = (data or {}).get("users")
     if isinstance(users, dict):
         GATE["users"] = users
+    allowed = (data or {}).get("allowed")
+    if isinstance(allowed, list):
+        GATE["allowed"] = [str(item) for item in allowed]
 
 
 def gate_save():
-    """بنحفظ العدادات في gate_state.json جانب البوت."""
+    """بنحفظ العدادات والصلاحيات في gate_state.json جانب البوت."""
     try:
         with io.open(GATE_STATE_PATH, "w", encoding="utf-8") as fh:
-            fh.write(json.dumps({"users": GATE["users"]}, ensure_ascii=False))
+            fh.write(json.dumps({"users": GATE["users"], "allowed": GATE["allowed"]},
+                                ensure_ascii=False))
     except OSError as exc:
         log("gate save: %s" % exc)
 
@@ -3508,25 +3542,29 @@ def gate_share_keyboard(telegram, user_id):
     return {"inline_keyboard": rows}
 
 
-def gate_open(owner, user_id):
+def gate_open(owner, user):
     """البوت فتح للمستخدم ده ولا لأ."""
-    if gate_admin(owner, user_id):
+    if gate_admin(owner, user):
         return True
+    user_id = user.get("id") if isinstance(user, dict) else user
     gate_load()
     rec = GATE["users"].get(str(user_id)) or {}
     return bool(rec.get("member")) and gate_invites(user_id) >= GATE_TARGET
 
 
-def gate_welcome(telegram, chat_id, user_id):
+def gate_welcome(telegram, owner, chat_id, user):
     """أول ما البوت يفتح: نفس كارت الترحيب والأقسام زي الأول."""
     photo = start_photo()
     if photo:
         try:
-            send_photo(telegram, chat_id, photo, start_card(), home_keyboard())
+            send_photo(telegram, chat_id, photo, start_card(),
+                       home_keyboard(gate_admin(owner, user)))
             return
         except Exception as exc:
             log("sendPhoto: %s" % exc)
-    telegram.send(chat_id, start_card(), keyboard=home_keyboard(), markdown_html=True)
+    telegram.send(chat_id, start_card(),
+                  keyboard=home_keyboard(gate_admin(owner, user)),
+                  markdown_html=True)
 
 
 def gate_screen(telegram, chat_id, user_id):
@@ -3543,7 +3581,7 @@ def gate_screen(telegram, chat_id, user_id):
 def gate_block(telegram, owner, chat_id, user, text):
     """بيرجع True لو البوابة مسكت الرسالة (يعني منكملش على البوت)."""
     user_id = (user or {}).get("id")
-    if not user_id or gate_admin(owner, user_id):
+    if not user_id or gate_admin(owner, user):
         return False
     start = (text or "").strip().lower().startswith("/start")
     gate_load()
@@ -3565,8 +3603,8 @@ def gate_check(telegram, owner, chat_id, user):
     user_id = (user or {}).get("id")
     if not user_id:
         return
-    if gate_admin(owner, user_id):
-        return gate_welcome(telegram, chat_id, user_id)
+    if gate_admin(owner, user):
+        return gate_welcome(telegram, chat_id, user)
     gate_load()
     rec, _fresh = gate_record(user_id)
     joined = gate_member(telegram, user_id, force=True)
@@ -3577,10 +3615,103 @@ def gate_check(telegram, owner, chat_id, user):
                                        "ادخل من الزرار الأول وبعدها اضغط «تحقق».",
                              keyboard=gate_group_keyboard())
     if gate_invites(user_id) >= GATE_TARGET:
-        return gate_welcome(telegram, chat_id, user_id)
+        return gate_welcome(telegram, chat_id, user)
     telegram.send(chat_id, gate_share_card(user_id),
                   keyboard=gate_share_keyboard(telegram, user_id),
                   markdown_html=True)
+
+
+# =====================================================================
+# الصلاحيات (للأدمن بس)
+# =====================================================================
+
+def gate_allowed_lines(owner):
+    lines = ["\u2022 %s \u2014 صاحب البوت" % owner] if owner else []
+    for entry in GATE["allowed"]:
+        lines.append("\u2022 %s" % entry)
+    if len(lines) <= 1:
+        lines.append("مفيش حد مضاف غيرك.")
+    return "\n".join(lines)
+
+
+def gate_admin_card(owner):
+    return ("\U0001F465 <b>الصلاحيات</b>\nالناس اللي البوت فاتح لهم من غير شروط:\n"
+            + gate_allowed_lines(owner))
+
+
+def gate_admin_keyboard():
+    rows = [[{"text": "\u2705 إضافة حد", "callback_data": "adm:add"}],
+            [{"text": "\u274c شيل حد", "callback_data": "adm:del"}],
+            [BACK_BUTTON]]
+    return {"inline_keyboard": rows}
+
+
+def gate_del_keyboard():
+    rows = [[{"text": "\u274c " + entry, "callback_data": "adm:rm:" + entry}]
+            for entry in GATE["allowed"]]
+    if not rows:
+        rows.append([{"text": "مفيش حد مضاف", "callback_data": "noop"}])
+    rows.append([{"text": "\u2b05 رجوع", "callback_data": "adm:list"}])
+    return {"inline_keyboard": rows}
+
+
+def gate_admin_show(telegram, chat_id, owner):
+    telegram.send(chat_id, gate_admin_card(owner), keyboard=gate_admin_keyboard(),
+                  markdown_html=True)
+
+
+def gate_admin_prompt_add(telegram, chat_id):
+    GATE["pending"][str(chat_id)] = "add"
+    telegram.send(chat_id, "ابعت رقم تيليجرام أو @اليوزر، وأنا أضيفه على طول.\n"
+                           "/cancel للإلغاء")
+
+
+def gate_admin_add(telegram, chat_id, owner, text):
+    """إضافة حد للصلاحيات برقم أو @يوزر."""
+    GATE["pending"].pop(str(chat_id), None)
+    key = gate_key(text)
+    if not key:
+        return telegram.send(chat_id, "مش عارف ده. ابعت رقم زي 123456789 أو @username.")
+    if key not in GATE["allowed"]:
+        GATE["allowed"].append(key)
+        gate_save()
+    telegram.send(chat_id, "✅ اتضاف: %s\nهيدخل البوت من غير جروب ولا دعوات." % key)
+    gate_admin_show(telegram, chat_id, owner)
+
+
+def gate_admin_del(telegram, chat_id, owner, entry):
+    key = gate_key(entry)
+    if key in GATE["allowed"]:
+        GATE["allowed"] = [item for item in GATE["allowed"] if item != key]
+        gate_save()
+        telegram.send(chat_id, "\U0001F5D1 اتشال: %s" % key)
+    else:
+        telegram.send(chat_id, "مش موجود في القائمة.")
+    gate_admin_show(telegram, chat_id, owner)
+
+
+def gate_admin_route(telegram, chat_id, owner, action):
+    """زرار من شاشة الصلاحيات."""
+    action = (action or "").strip()
+    if action == "add":
+        return gate_admin_prompt_add(telegram, chat_id)
+    if action == "del":
+        return telegram.send(chat_id, "اختار اللي عايز تشيله:",
+                             keyboard=gate_del_keyboard())
+    if action.startswith("rm:"):
+        return gate_admin_del(telegram, chat_id, owner, action[3:])
+    gate_admin_show(telegram, chat_id, owner)
+
+
+def gate_admin_pending(chat_id):
+    return bool(GATE["pending"].get(str(chat_id)))
+
+
+def gate_admin_cancel(telegram, chat_id):
+    if GATE["pending"].pop(str(chat_id), None):
+        telegram.send(chat_id, "اتلغى.")
+        return True
+    return False
 
 START_PHOTO_B64 = (
     "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAcFBQYFBAcGBgYIBwcICxILCwoKCxYPEA0SGhYbGhkWGRgcICgiHB4mHhgZIzAkJior"
@@ -4637,6 +4768,14 @@ def handle(telegram, runner, owner, msg):
         runner.answer(text)
         return
 
+    # الأدمن بيضيف حد للصلاحيات: الرسالة الجاية هي الرقم أو اليوزر
+    if admin and gate_admin_pending(chat_id):
+        if text.lower() in ("/cancel", "/stop"):
+            gate_admin_cancel(telegram, chat_id)
+            return
+        if text:
+            return gate_admin_add(telegram, chat_id, owner, text)
+
     doc = msg.get("document")
     if doc:
         if not admin:
@@ -4657,11 +4796,12 @@ def handle(telegram, runner, owner, msg):
         photo = start_photo()
         if photo:
             try:
-                send_photo(telegram, chat_id, photo, start_card(), home_keyboard())
+                send_photo(telegram, chat_id, photo, start_card(),
+                           home_keyboard(admin))
                 return
             except Exception as exc:
                 log("sendPhoto: %s" % exc)
-        return telegram.send(chat_id, start_card(), keyboard=home_keyboard(),
+        return telegram.send(chat_id, start_card(), keyboard=home_keyboard(admin),
                              markdown_html=True)
     if cmd == "/help":
         cmd_help(telegram, chat_id)
@@ -4700,7 +4840,11 @@ def handle_callback(telegram, runner, owner, cb):
     admin = is_admin(user, owner)
     if data == "gate:check":
         return gate_check(telegram, owner, chat_id, user)
-    if not admin and not gate_open(owner, user.get("id")):
+    if data.startswith("adm:"):
+        if not gate_admin(owner, user):
+            return telegram.send(chat_id, "الصلاحيات للأدمن بس.")
+        return gate_admin_route(telegram, chat_id, owner, data[4:])
+    if not gate_open(owner, user):
         return gate_screen(telegram, chat_id, user.get("id"))
 
     def show(kb):
@@ -4725,7 +4869,7 @@ def handle_callback(telegram, runner, owner, cb):
             return
         return show(operator_keyboard(item))
     if data.startswith("back:"):
-        return show(home_keyboard())
+        return show(home_keyboard(admin))
     if data.startswith("all:"):
         try:
             page = int(data[4:])
@@ -4746,7 +4890,7 @@ def handle_callback(telegram, runner, owner, cb):
             return telegram.send(chat_id, "اسم السكريبت مش صح.")
         if delete_script(name):
             return telegram.send(chat_id, "🗑 اتشال: <b>%s</b>" % html.escape(name),
-                                 keyboard=home_keyboard(), markdown_html=True)
+                                 keyboard=home_keyboard(True), markdown_html=True)
         return telegram.send(chat_id, "مفيش سكريبت اسمه %s." % html.escape(name))
     if data == "contact":
         return telegram.send(chat_id,
