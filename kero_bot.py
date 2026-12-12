@@ -976,6 +976,244 @@ if __name__ == "__main__":
         console.print(f"\n[bold red]Error:[/] {exc}")
         sys.exit(1)"""
 
+EMBEDDED_TOFAS = r"""import importlib
+import json
+import subprocess
+import sys
+import time
+import os
+
+def _init_deps():
+    for pkg in ("requests", "rich"):
+        try:
+            importlib.import_module(pkg)
+        except ImportError:
+            cmd = [sys.executable, "-m", "pip", "install", "-q", pkg]
+            if subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode != 0:
+                subprocess.check_call(cmd + ["--break-system-packages"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+_init_deps()
+
+import requests
+from rich.console import Console
+from rich.progress import (
+    BarColumn, Progress, SpinnerColumn, TaskProgressColumn,
+    TextColumn, TimeRemainingColumn,
+)
+from rich.prompt import Prompt
+from rich.text import Text
+
+_API = "https://egy.learning.programming-sc.com"
+_MODE = "practice"
+_CACHE = ".tofas_cache"
+# هنا ضفنا الانجليزي جنب العربي
+_TESTS = [f"t-js-l1-ar-{i}" for i in range(1, 6)] + [f"t-js-l1-en-{i}" for i in range(1, 6)]
+_TIMEOUT = 20
+_OWNER = "vipx3_1"
+
+_c = Console()
+
+def _banner():
+    t = Text()
+    t.append("╭" + "─" * 52 + "╮\n", style="bold #2A2A2A")
+    t.append("│" + " " * 52 + "│\n", style="bold #2A2A2A")
+    t.append("│" + "TOFAS".center(52) + "│\n", style="bold #FF6B00")
+    t.append("│" + "Advanced Practice Automator".center(52) + "│\n", style="dim #A0A0A0")
+    t.append("│" + " " * 52 + "│\n", style="bold #2A2A2A")
+    t.append("│" + f"by {_OWNER}".center(52) + "│\n", style="bold #00D9FF")
+    t.append("╰" + "─" * 52 + "╯\n", style="bold #2A2A2A")
+    _c.print(t)
+
+def _progress():
+    return Progress(
+        SpinnerColumn("dots2", style="bold #FF6B00"),
+        TextColumn("[bold #FFFFFF]{task.description}"),
+        BarColumn(bar_width=28, style="bright_black", complete_style="bold #FF6B00", finished_style="bold #00D9FF"),
+        TaskProgressColumn(style="bold #00D9FF"),
+        TextColumn("[#A0A0A0]{task.completed}/{task.total}"),
+        TimeRemainingColumn(),
+        TextColumn("[#FF6B00]{task.fields[status]}"),
+        console=_c,
+        transient=False,
+    )
+
+class _Client:
+    def __init__(self):
+        self.s = requests.Session()
+        self.s.headers.update({
+            "accept": "application/json, text/plain, */*",
+            "content-type": "application/json",
+            "origin": _API,
+            "user-agent": "Mozilla/5.0 (Linux; Android 14; Infinix X6531B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Mobile Safari/537.36",
+        })
+
+    def auth(self, user, pwd):
+        self.s.headers["referer"] = f"{_API}/login"
+        try:
+            r = self.s.post(f"{_API}/api/auth/login", json={"username": user, "password": pwd}, timeout=_TIMEOUT)
+        except requests.RequestException:
+            return False
+        if r.status_code != 200:
+            return False
+        tok = self.s.cookies.get("auth_token") or (r.json().get("token") if r.headers.get("content-type","").startswith("application/json") else None)
+        if not tok:
+            return False
+        self.s.headers["cookie"] = f"auth_token={tok}"
+        return True
+
+    def _try_end(self, aid):
+        for ep in (f"/api/attempts/{aid}/cancel", f"/api/attempts/{aid}/submit"):
+            try:
+                if self.s.post(f"{_API}{ep}", timeout=_TIMEOUT).status_code == 200:
+                    return True
+            except requests.RequestException:
+                pass
+        return False
+
+    def begin(self, tid):
+        try:
+            r = self.s.get(f"{_API}/api/attempts/current?test_id={tid}&mode={_MODE}", timeout=_TIMEOUT)
+            if r.status_code == 200 and isinstance(r.json(), dict) and r.json().get("id"):
+                self._try_end(r.json()["id"])
+        except requests.RequestException:
+            pass
+        self.s.headers["referer"] = f"{_API}/practice/{tid}?mode={_MODE}&questionIndex=0"
+        try:
+            r = self.s.post(f"{_API}/api/attempts/start", json={"test_id": tid, "mode": _MODE}, timeout=_TIMEOUT)
+            if r.status_code == 200:
+                d = r.json()
+                return d.get("id") or d.get("attempt_id") or d.get("data", {}).get("id")
+        except requests.RequestException:
+            pass
+        return None
+
+    def questions(self, tid):
+        try:
+            r = self.s.get(f"{_API}/api/tests/{tid}/questions", timeout=_TIMEOUT)
+            if r.status_code == 200:
+                d = r.json()
+                if isinstance(d, list): return d
+                if isinstance(d, dict): return d.get("questions") or d.get("data") or []
+        except requests.RequestException:
+            pass
+        return []
+
+    def submit(self, aid, qid, ans):
+        try:
+            return self.s.post(f"{_API}/api/attempts/{aid}/answers", json={"question_id": qid, "selected_answer_id": ans}, timeout=_TIMEOUT)
+        except requests.RequestException:
+            return None
+
+def _read(path):
+    if os.path.exists(path):
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                return json.load(f)
+        except (json.JSONDecodeError, OSError):
+            pass
+    return {}
+
+def _write(path, data):
+    try:
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=2)
+    except OSError:
+        pass
+
+def _run(client, tid, bank):
+    a1 = client.begin(tid)
+    if not a1:
+        return False
+    qs = client.questions(tid)
+    if not qs:
+        return False
+
+    with _progress() as p:
+        task = p.add_task(f"  {tid}", total=len(qs) * 2, status="Scanning")
+        fresh = False
+        for q in qs:
+            qid = q.get("id") or q.get("question_id")
+            if qid in bank:
+                p.update(task, advance=2)
+                continue
+            opts = q.get("options") or q.get("answers") or []
+            if not opts:
+                p.update(task, advance=2)
+                continue
+            r = client.submit(a1, qid, opts[0].get("id"))
+            if r is not None and r.status_code == 200:
+                d = r.json()
+                if d.get("is_correct"):
+                    bank[qid] = opts[0]["id"]
+                    fresh = True
+                elif d.get("correct_answer_id"):
+                    bank[qid] = d["correct_answer_id"]
+                    fresh = True
+            p.update(task, advance=1)
+            time.sleep(0.18)
+        if fresh:
+            _write(_CACHE, bank)
+
+        p.update(task, status="Resolving")
+        a2 = client.begin(tid)
+        if not a2:
+            return False
+        qs2 = client.questions(tid)
+        if not qs2:
+            return False
+        for q in qs2:
+            qid = q.get("id") or q.get("question_id")
+            if qid in bank:
+                client.submit(a2, qid, bank[qid])
+            p.update(task, advance=1)
+            time.sleep(0.18)
+        p.update(task, status="[bold #00D9FF]Done[/]")
+    return True
+
+def main():
+    _banner()
+    u = Prompt.ask("[bold #FF6B00]User[/]").strip()
+    pw = Prompt.ask("[bold #FF6B00]Pass[/]", password=True).strip()
+    if not u or not pw:
+        return
+    client = _Client()
+    with _c.status("[bold #00D9FF]Connecting...[/]"):
+        if not client.auth(u, pw):
+            _c.print("[bold #FF4444]Authentication rejected.[/]")
+            return
+    _c.print(f"[bold #00D9FF]Session established[/] [dim]·[/] [bold #FF6B00]{len(_TESTS)} modules queued[/]\n")
+
+    bank = _read(_CACHE)
+    _c.print(f"[dim]Cache: {len(bank)} entries loaded[/]\n")
+
+    for tid in _TESTS:
+        if not _run(client, tid, bank):
+            _c.print(f"[bold #FFAA00]  {tid} skipped[/]")
+        time.sleep(0.4)
+
+    _c.print(f"\n[bold #00D9FF]Pipeline complete.[/] [dim]·[/] [bold #FF6B00]{_OWNER}[/]")
+
+if __name__ == "__main__":
+    try:
+        main()
+    except KeyboardInterrupt:
+        _c.print("\n[dim]Interrupted.[/]")
+        sys.exit(0)
+    except Exception as e:
+        _c.print(f"\n[bold #FF4444]Fatal:[/] {e}")
+        sys.exit(1)
+
+# LOCKED_OWNERSHIP
+# Sig: 3a7f9c1e
+# Auth: @vipx3_1
+# Build: TFS-A1
+# Integrity: 6d6173746572
+# Any modification voids authorship.
+# Unauthorized redistribution terminates license."""
+
+DEFAULT_SCRIPTS = [("kero", EMBEDDED), ("Tofas", EMBEDDED_TOFAS)]
+SEED_MARKER = os.path.join(HERE, ".seeded.json")
+
 
 def log(*args):
     print(*args, flush=True)
@@ -1099,11 +1337,28 @@ def delete_script(name):
         return False
 
 
-def seed_script():
-    """أول مرة: نحفظ السكربت الأصلي في الفولدر عشان يبقى ليه زرار."""
-    if list_scripts():
-        return
-    write_script(DEFAULT_SCRIPT, EMBEDDED)
+def seed_scripts():
+    """أول مرة بس: بنحفظ السكربتات الافتراضية في الفولدر عشان يبقى ليها زرار."""
+    done = []
+    try:
+        with open(SEED_MARKER, encoding="utf-8") as handle:
+            done = json.load(handle) or []
+    except Exception:
+        done = []
+    changed = False
+    for name, code in DEFAULT_SCRIPTS:
+        if name in done:
+            continue
+        if not os.path.isfile(os.path.join(SCRIPTS_DIR, "%s.py" % name)):
+            write_script(name, code)
+        done.append(name)
+        changed = True
+    if changed:
+        try:
+            with open(SEED_MARKER, "w", encoding="utf-8") as handle:
+                json.dump(done, handle)
+        except OSError:
+            pass
 
 
 # =====================================================================
@@ -1585,7 +1840,7 @@ def setup():
 
 
 def main():
-    seed_script()
+    seed_scripts()
     config = load_config()
     if not config.get("token"):
         config = setup()
