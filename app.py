@@ -18,6 +18,7 @@
 
 import base64
 import builtins
+import html
 import io
 import json
 import os
@@ -169,12 +170,67 @@ def api(method, **params):
     return out["result"]
 
 
-def send(chat_id, text, keyboard=None):
+def send(chat_id, text, keyboard=None, markdown_html=False):
     params = {"chat_id": chat_id, "text": text[:4000],
               "disable_web_page_preview": True}
     if keyboard:
         params["reply_markup"] = keyboard
+    if markdown_html:
+        params["parse_mode"] = "HTML"
     api("sendMessage", **params)
+
+
+def react(chat_id, message_id, emoji):
+    """ريأكشن على رسالة: 👀 بداية التشغيل، ✅ أو ❌ في الآخر."""
+    if not message_id:
+        return
+    try:
+        api("setMessageReaction", chat_id=chat_id, message_id=message_id,
+            reaction=[{"type": "emoji", "emoji": emoji}])
+    except Exception as exc:
+        say("setMessageReaction:", exc)
+
+
+def start_card():
+    """كارت /start: عنوان، سطر واحد، لستة السكريبتات، وبعدها الأزرار."""
+    names = list_scripts()
+    lines = ["🤖 <b>بوت سكريبتاتي</b>",
+             "بشغّل سكريبتات بايثون اللي تبعتهم، وبوريك النتيجة هنا."]
+    if names:
+        lines.append("")
+        lines.append("<b>السكريبتات</b>")
+        for name in names[:10]:
+            lines.append("%s %s" % (script_emoji(name), html.escape(name)))
+        lines.append("")
+        lines.append("دوس على اللي عايزه تحت 👇")
+    else:
+        lines.append("")
+        lines.append("مفيش سكريبتات لسه. ابعت ملف .py وحط الاسم في الكابشن.")
+    return "\n".join(lines)
+
+
+def result_card(name, code, secs, body):
+    """كارت النتيجة: ✅/❌، الاسم، المدة، والمخرجات في بلوك مونوسبيس."""
+    ok = code == 0
+    head = "%s <b>%s</b> — %sث" % ("✅" if ok else "❌", html.escape(name), secs)
+    if code == "timeout":
+        head += "\n⏱ وقف بعد %d ثانية" % TIMEOUT
+    elif code == "input_timeout":
+        head += "\n⏱ مفيش رد على السؤال"
+    elif code == "cancelled":
+        head += "\n🛑 اتلغى"
+    elif not ok:
+        head += "\nكود %s" % html.escape(str(code))
+    if body:
+        return head + "\n<pre>" + html.escape(body[:3200]) + "</pre>"
+    return head + "\n<i>مفيش مخرجات</i>"
+
+
+def result_keyboard(name):
+    """زرارين تحت النتيجة: تشغيل تاني، ومسح السكريبت."""
+    return {"inline_keyboard": [[
+        {"text": "🔁 تاني", "callback_data": "run:" + name[:56]},
+        {"text": "🗑 مسح", "callback_data": "del:" + name[:56]}]]}
 
 
 MAX_BUTTONS = 30   # أقصى عدد أزرار في الكيبورد
@@ -188,9 +244,17 @@ SCRIPT_EMOJIS = ["\U0001F4D8", "\U0001F4D7", "\U0001F4D9", "\U0001F4D5",
 LABEL_MAX = 14
 
 
+def script_emoji(name):
+    """ايموجي ثابت لكل سكريبت، ومش بيتكرر لو الإسمين طلعوا نفس الإيموجي."""
+    fixed = {"kero": "\U0001F4D5", "Tofas": "\U0001F680", "gemini": "\U0001F9E0"}
+    if name in fixed:
+        return fixed[name]
+    return SCRIPT_EMOJIS[sum(ord(ch) for ch in name) % len(SCRIPT_EMOJIS)]
+
+
 def script_label(name):
     """ايموجي ثابت لكل سكريبت + اسم مقصوص عشان الأزرار تبقى قد بعض."""
-    emoji = SCRIPT_EMOJIS[sum(ord(ch) for ch in name) % len(SCRIPT_EMOJIS)]
+    emoji = script_emoji(name)
     short = name if len(name) <= LABEL_MAX else name[:LABEL_MAX - 1] + "\u2026"
     return "%s %s" % (emoji, short)
 
@@ -221,9 +285,9 @@ def scripts_keyboard(page=0):
     return {"inline_keyboard": rows}
 
 
-def send_with_scripts(chat_id, text):
+def send_with_scripts(chat_id, text, markdown_html=False):
     """رسالة ومعاها كيبورد السكريبتات (لو فيه سكريبتات)."""
-    send(chat_id, text, keyboard=scripts_keyboard())
+    send(chat_id, text, keyboard=scripts_keyboard(), markdown_html=markdown_html)
 
 
 NUMBER_RE = re.compile(r"\[\s*(\d{1,2})\s*\]|^\s*(\d{1,2})[.)\-]\s", re.M)
@@ -539,6 +603,19 @@ class _PoolResponse(object):
         return False
 
 
+class _Urllib3Warning(Warning):
+    pass
+
+
+class _Retry(object):
+    # بديل urllib3.util.retry.Retry.
+    def __init__(self, *args, **kwargs):
+        self.total = kwargs.get("total", args[0] if args else 3)
+
+    def increment(self, *args, **kwargs):
+        return self
+
+
 class _PoolManager(object):
     # بديل urllib3.PoolManager بالـstdlib عشان import urllib3 ما يكسرش السكريبت.
     def __init__(self, *args, **kwargs):
@@ -701,10 +778,20 @@ def _install_stand_ins():
         pool.ProxyManager = _PoolManager
         pool.Timeout = Timeout
         pool.exceptions = _types.SimpleNamespace(
+            InsecureRequestWarning=_Urllib3Warning, SecurityWarning=_Urllib3Warning,
             HTTPError=Exception, MaxRetryError=Exception, TimeoutError=Exception,
-            ConnectionError=Exception, SSLError=Exception, ProtocolError=Exception)
+            ConnectionError=Exception, SSLError=Exception, ProtocolError=Exception,
+            NewConnectionError=Exception, ProxyError=Exception, ReadTimeoutError=Exception)
         pool.disable_warnings = lambda *a, **k: None
         pool.__version__ = "stdlib"
+        pool.__path__ = []
+        pool.util = _types.ModuleType("urllib3.util")
+        pool.util.__path__ = []
+        pool.util.retry = _types.ModuleType("urllib3.util.retry")
+        pool.util.retry.Retry = _Retry
+        pool.util.Timeout = Timeout
+        sys.modules["urllib3.util"] = pool.util
+        sys.modules["urllib3.util.retry"] = pool.util.retry
         sys.modules["urllib3"] = pool
 
     def _plain(value):
@@ -1027,22 +1114,13 @@ def run_source(chat_id, name, source):
     body = cap("\n".join(p.strip() for p in (stdout, stderr) if p.strip()))
     LAST.update({"name": name, "code": code, "output": body})
 
-    if code == "timeout":
-        send(chat_id, "وقف بعد %d ثانية (timeout)%s"
-             % (TIMEOUT, "\n" + body if body else ""))
-    elif code == "input_timeout":
-        send(chat_id, "مفيش رد على السؤال بعد %d ثانية، قفلت التشغيل.%s"
-             % (INPUT_WAIT, "\n" + body if body else ""))
-    elif code == "cancelled":
-        send(chat_id, "اتلغى.%s" % ("\n" + body if body else ""))
-    elif code == 0:
-        if body:
-            send(chat_id, "تم (%sث)\n%s" % (secs, body))
-        else:
-            send(chat_id, "تم (%sث)، مفيش مخرجات" % secs)
-    else:
-        send(chat_id, "غلط، كود %s (%sث)\n%s"
-             % (code, secs, body if body else "مفيش تفاصيل"))
+    react_msg = SESSION.get("react_msg")
+    SESSION["react_msg"] = None
+    if react_msg:
+        react(react_msg[0], react_msg[1], "✅" if code == 0 else "❌")
+
+    send(chat_id, result_card(name, code, secs, body),
+         keyboard=result_keyboard(name), markdown_html=True)
 
 
 def cancel_run(chat_id):
@@ -1130,6 +1208,14 @@ def handle_callback(cb):
             except Exception as exc:
                 say("editMessageReplyMarkup:", exc)
         return send(chat_id, "عندك %d سكريبت." % len(list_scripts()), keyboard=kb)
+    if data.startswith("del:"):
+        name = clean_name(data[4:])
+        if not name:
+            return send(chat_id, "اسم السكريبت مش صح.")
+        if delete_script(name):
+            return send_with_scripts(chat_id, "🗑 اتشال: <b>%s</b>" % html.escape(name),
+                                     markdown_html=True)
+        return send(chat_id, "مفيش سكريبت اسمه %s." % html.escape(name))
     if data == "add":
         return send(chat_id,
                     "ابعت ملف .py هنا، وحط الاسم في الكابشن.\n"
@@ -1144,7 +1230,8 @@ def handle_callback(cb):
         return send(chat_id, "مفيش سكريبت اسمه %s. /list" % name)
     if RUNNING:
         return send(chat_id, "فيه سكريبت شغال دلوقتي. استنى يخلص أو ابعت /cancel.")
-    send(chat_id, "بشغّل %s..." % name)
+    react(chat_id, message.get("message_id"), "👀")
+    SESSION["react_msg"] = (chat_id, message.get("message_id"))
     threading.Thread(target=run_source, args=(chat_id, name, source),
                      daemon=True).start()
 
@@ -1202,7 +1289,9 @@ def handle(msg):
     cmd = cmd.split("@")[0].lower()
     rest = rest.strip()
 
-    if cmd in ("/start", "/help"):
+    if cmd == "/start":
+        send_with_scripts(chat_id, start_card(), markdown_html=True)
+    elif cmd == "/help":
         cmd_help(chat_id)
     elif cmd == "/list":
         cmd_list(chat_id)
