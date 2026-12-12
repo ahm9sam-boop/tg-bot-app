@@ -2763,6 +2763,18 @@ def send_photo(telegram, chat_id, photo, caption, keyboard=None):
         return json.loads(response.read().decode("utf-8"))
 
 
+LAST_QUESTION = {"text": ""}
+
+
+def last_question_line():
+    """آخر سؤال اتسأل، عشان رسالة المهلة تقول هو كان بيسأل عن إيه."""
+    text = (LAST_QUESTION.get("text") or "").strip()
+    if not text:
+        return ""
+    line = [part for part in text.splitlines() if part.strip()][-1]
+    return line.strip()[:120]
+
+
 def start_card():
     """كارت /start: عنوان، سطر واحد، لستة السكريبتات، وبعدها الأزرار."""
     names = list_scripts()
@@ -2791,7 +2803,8 @@ def result_card(name, code, secs, body):
     if code == "timeout":
         head += "\n⏱ وقف بعد %d ثانية" % TIMEOUT
     elif code == "input_timeout":
-        head += "\n⏱ مفيش رد على السؤال"
+        asked = last_question_line()
+        head += "\n⏱ مفيش رد على السؤال" + (": %s" % html.escape(asked) if asked else "")
     elif code == "cancelled":
         head += "\n🛑 اتلغى"
     elif not ok:
@@ -2823,9 +2836,9 @@ LABEL_MAX = 14
 SCRIPT_LABELS = {
     "kero": "كيرو",
     "Tofas": "توفاس",
-    "etisalat": "اتصالات",
-    "my_etisalat": "حساب اتصالات",
-    "del_accounts": "حذف اتصالات",
+    "etisalat": "خدمة العملاء",
+    "my_etisalat": "إنشاء حساب",
+    "del_accounts": "حذف حساب",
 }
 
 
@@ -3033,6 +3046,7 @@ class Runner(object):
             raise Cancelled()
         pending = self.tee.take()
         question = (pending.strip() + "\n\n" + str(prompt).strip()).strip()
+        LAST_QUESTION["text"] = question
         if question:
             self.telegram.send(SESSION["chat_id"], question,
                                keyboard=answer_keyboard(question))
