@@ -985,7 +985,26 @@ def start_web_server():
             self.wfile.write(body)
 
         def do_GET(self):
+            if self.path.split("?")[0] in ("/kero_bot.py", "/phone_bot.py"):
+                return self._send_file(os.path.join(
+                    os.path.dirname(os.path.abspath(__file__)), "kero_bot.py"))
             self._ok()
+
+        def _send_file(self, path):
+            try:
+                with open(path, "rb") as fh:
+                    data = fh.read()
+            except OSError:
+                self.send_response(404)
+                self.end_headers()
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "text/x-python; charset=utf-8")
+            self.send_header("Content-Disposition", 'attachment; filename="kero_bot.py"')
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(data)
 
         def do_POST(self):
             if not self.path.startswith(hook_path):
