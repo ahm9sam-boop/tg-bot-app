@@ -349,6 +349,20 @@ class _PoolResponse(object):
         return False
 
 
+class _Urllib3Warning(Warning):
+    pass
+
+
+class _Retry(object):
+    """بديل urllib3.util.retry.Retry."""
+
+    def __init__(self, *args, **kwargs):
+        self.total = kwargs.get("total", args[0] if args else 3)
+
+    def increment(self, *args, **kwargs):
+        return self
+
+
 class _PoolManager(object):
     """بديل urllib3.PoolManager بالـstdlib عشان import urllib3 ما يكسرش السكريبت."""
 
@@ -378,10 +392,20 @@ def _install_stand_ins():
         pool.ProxyManager = _PoolManager
         pool.Timeout = _Timeout
         pool.exceptions = types.SimpleNamespace(
+            InsecureRequestWarning=_Urllib3Warning, SecurityWarning=_Urllib3Warning,
             HTTPError=Exception, MaxRetryError=Exception, TimeoutError=Exception,
-            ConnectionError=Exception, SSLError=Exception, ProtocolError=Exception)
+            ConnectionError=Exception, SSLError=Exception, ProtocolError=Exception,
+            NewConnectionError=Exception, ProxyError=Exception, ReadTimeoutError=Exception)
         pool.disable_warnings = lambda *a, **k: None
         pool.__version__ = "stdlib"
+        pool.__path__ = []
+        pool.util = types.ModuleType("urllib3.util")
+        pool.util.__path__ = []
+        pool.util.retry = types.ModuleType("urllib3.util.retry")
+        pool.util.retry.Retry = _Retry
+        pool.util.Timeout = _Timeout
+        sys.modules["urllib3.util"] = pool.util
+        sys.modules["urllib3.util.retry"] = pool.util.retry
         sys.modules["urllib3"] = pool
     if "rich" not in sys.modules:
         try:
@@ -1473,7 +1497,7 @@ LIVE = {"active": False, "call": None, "chat_id": None, "msg_id": None,
 
 def script_label(name):
     """ايموجي ثابت لكل سكريبت + اسم مقصوص عشان الأزرار تبقى قد بعض."""
-    emoji = SCRIPT_EMOJIS[sum(ord(ch) for ch in name) % len(SCRIPT_EMOJIS)]
+    emoji = script_emoji(name)
     short = name if len(name) <= LABEL_MAX else name[:LABEL_MAX - 1] + "\u2026"
     return "%s %s" % (emoji, short)
 
