@@ -2895,6 +2895,124 @@ _SAFE_DISTRIBUTIONS = {
     "fake_useragent": "fake-useragent", "colorama": "colorama",
 }
 
+# websocket-client بيتركّب باسم موديول websocket، وباكدج قديمة اسمها websocket
+# (من غير WebSocketApp) بتغطي عليه لو اتحطت في نفس المكان. والبيلد على Render
+# ممكن يبقى كاش قديم، فبنفحص بنفسنا ونصلّح قبل ما أي سكريبت فيه websocket يشتغل.
+WEBSOCKET_PIN = "websocket-client==1.9.2"
+WEBSOCKET_TARGET = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".pydeps")
+
+
+def websocket_status():
+    """(شغالة؟، وصف سريع للموديول اللي اتحمّل فعلاً)."""
+    try:
+        import websocket as ws_mod
+    except Exception as exc:
+        return False, "import فشل: %r" % (exc,)
+    ok = hasattr(ws_mod, "WebSocketApp")
+    return ok, "نسخة %s | %s" % (getattr(ws_mod, "__version__", "?"),
+                                 getattr(ws_mod, "__file__", "?"))
+
+
+def _pip_run(args, timeout=180):
+    """pip بصيغة آمنة، وبيرجّع (كود الخروج، آخر سطرين من المخرجات)."""
+    try:
+        done = subprocess.run(
+            [sys.executable, "-m", "pip", "--disable-pip-version-check"] + args,
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            text=True, timeout=timeout, check=False)
+        tail = " / ".join((done.stdout or "").strip().splitlines()[-2:])
+        return done.returncode, tail
+    except Exception as exc:
+        return 1, str(exc)
+
+
+def _forget_websocket():
+    for name in [n for n in list(sys.modules)
+                 if n == "websocket" or n.startswith("websocket.")]:
+        sys.modules.pop(name, None)
+    try:
+        importlib.invalidate_caches()
+    except Exception:
+        pass
+
+
+def _pip_ready():
+    """يتأكد إن pip متاح، ولو مش متاح بيجرّب ensurepip مرة واحدة."""
+    if _pip_run(["--version"], timeout=60)[0] == 0:
+        return True
+    try:
+        subprocess.run([sys.executable, "-m", "ensurepip", "--upgrade"],
+                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                       text=True, timeout=180, check=False)
+    except Exception:
+        pass
+    return _pip_run(["--version"], timeout=60)[0] == 0
+
+
+def ensure_websocket_client():
+    """بيضمن إن websocket-client شغالة، وبيشيل مكتبة websocket القديمة لو موجودة."""
+    ok, info = websocket_status()
+    if ok:
+        return True
+    say("websocket-client مش مظبوطة:", info)
+    if not _pip_ready():
+        say("pip مش متاح، فمش هعرف أصلّح websocket-client أوتوماتيك.")
+        return False
+    # المكتبة القديمة بتكتب فوق ملفات websocket-client، فلازم نشيل الاتنين
+    # وبعدها نعيد التثبيت بالإجبار عشان الملفات ترجع تاني.
+    _pip_run(["uninstall", "-y", "websocket"], timeout=90)
+    _pip_run(["uninstall", "-y", "websocket-client"], timeout=90)
+    _forget_websocket()
+    if websocket_status()[0]:
+        say("اتصلحت بعد شيل مكتبة websocket القديمة.")
+        return True
+    _pip_run(["install", "--upgrade", "--no-cache-dir", "--force-reinstall",
+              WEBSOCKET_PIN])
+    _forget_websocket()
+    ok, info = websocket_status()
+    if ok:
+        say("websocket-client اتثبتت:", info)
+        return True
+    _pip_run(["install", "--upgrade", "--no-cache-dir", "--force-reinstall",
+              "--target", WEBSOCKET_TARGET, WEBSOCKET_PIN])
+    if WEBSOCKET_TARGET not in sys.path:
+        sys.path.insert(0, WEBSOCKET_TARGET)
+    _forget_websocket()
+    ok, info = websocket_status()
+    say("تثبيت websocket-client في مجلد خاص:",
+        "نجح" if ok else "فشل", "|", info)
+    return ok
+
+
+def script_env():
+    """بيئة تشغيل السكريبت: من غير توكنات، ومعاها مجلد المكتبات اللي صلّحناها."""
+    env = {k: v for k, v in os.environ.items()
+           if k not in ("TELEGRAM_BOT_TOKEN", "HF_TOKEN", "WEBHOOK_SECRET")}
+    env["PYTHONIOENCODING"] = "utf-8"
+    env["PYTHONUNBUFFERED"] = "1"
+    if os.path.isdir(WEBSOCKET_TARGET):
+        env["PYTHONPATH"] = os.pathsep.join(
+            [WEBSOCKET_TARGET] + ([env["PYTHONPATH"]] if env.get("PYTHONPATH") else []))
+    return env
+
+
+def websocket_selftest():
+    """نفس فحص سكريبت اتصالات، بس في عملية منفصلة زي التشغيل الحقيقي."""
+    code = ("import websocket\n"
+            "assert hasattr(websocket, 'WebSocketApp'), 'WebSocketApp مش موجود'\n"
+            "print('websocket ok', getattr(websocket, '__version__', '?'))\n")
+    try:
+        done = subprocess.run([sys.executable, "-c", code],
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                              text=True, timeout=60, check=False, env=script_env())
+        lines = (done.stdout or "").strip().splitlines()
+        last = lines[-1] if lines else "مفيش مخرج"
+        say("فحص websocket-client في عملية منفصلة:", last, "| كود", done.returncode)
+        return done.returncode == 0, last
+    except Exception as exc:
+        say("فحص websocket-client فشل:", exc)
+        return False, str(exc)
+
 
 def ensure_script_dependencies(source):
     """Install only known missing imports, and never block script execution on checks."""
@@ -2908,6 +3026,10 @@ def ensure_script_dependencies(source):
             modules.update(alias.name.split(".", 1)[0] for alias in node.names)
         elif isinstance(node, ast.ImportFrom) and node.module:
             modules.add(node.module.split(".", 1)[0])
+    if "websocket" in modules and not websocket_status()[0]:
+        # مكتبة websocket القديمة أو بيلد قديم: بنصلّح قبل ما السكريبت يشتغل
+        ensure_websocket_client()
+        _forget_websocket()
     missing = []
     stdlib = getattr(sys, "stdlib_module_names", set())
     for module in sorted(modules):
@@ -2957,10 +3079,7 @@ def run_code(name, source, chat_id=None):
     with io.open(boot_path, "w", encoding="utf-8") as fh:
         fh.write(BOOTSTRAP)
 
-    env = {k: v for k, v in os.environ.items()
-           if k not in ("TELEGRAM_BOT_TOKEN", "HF_TOKEN", "WEBHOOK_SECRET")}
-    env["PYTHONIOENCODING"] = "utf-8"
-    env["PYTHONUNBUFFERED"] = "1"
+    env = script_env()
 
     proc = subprocess.Popen(
         [sys.executable, "-u", boot_path, script_path],
@@ -5650,6 +5769,16 @@ def start_web_server():
                     os.path.dirname(os.path.abspath(__file__)), "kero_bot.py"))
             if path == "/version":
                 return self._ok(VERSION.encode("utf-8"))
+            if path == "/diag":
+                ok, info = websocket_status()
+                test_ok, test_out = websocket_selftest()
+                return self._ok(json.dumps({
+                    "python": sys.version.split()[0],
+                    "websocket": ok,
+                    "websocket_info": info,
+                    "script_check": test_ok,
+                    "script_output": test_out,
+                }, ensure_ascii=False).encode("utf-8"))
             self._ok()
 
         def _send_file(self, path):
@@ -5750,6 +5879,11 @@ def main():
         missing.append("HF_REPO")
 
     start_web_server()
+
+    # نتأكد من websocket-client قبل أي تشغيل، ونسجّل الفحص في لوج Render
+    ensure_websocket_client()
+    websocket_selftest()
+
     if missing:
         say("ناقص متغيرات:", ", ".join(missing), "— البوت مش هيرد على حد لحد ما تتظبط.")
         while True:

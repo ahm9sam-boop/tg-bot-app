@@ -1,6 +1,9 @@
 # Packages used by the embedded scripts in both builds.
 requests>=2.31,<3
-websocket-client
+# websocket-client بيثبّت موديول اسمه websocket، ولازم نسخة بتشتغل على
+# بايثون 3.14 (من 1.9.1 وطالع). التثبيت على نسخة واحدة بيمنع أي تعارض
+# مع باكدج websocket القديمة اللي مالهاش WebSocketApp.
+websocket-client==1.9.2
 beautifulsoup4
 lxml
 colorama
