@@ -14,6 +14,7 @@ import ast
 import base64
 import builtins
 import html
+import importlib.machinery
 import importlib.util
 import ctypes
 import io
@@ -125,6 +126,7 @@ class _Session(object):
         self.proxies = {}
         self._jar = http.cookiejar.CookieJar()
         self.cookies = _Cookies(self._jar)
+        self.adapters = {}
 
     def _open(self, handlers, request, timeout, url):
         opener = urllib.request.build_opener(*handlers)
@@ -192,6 +194,13 @@ class _Session(object):
 
     def delete(self, url, **kw):
         return self._call("DELETE", url, **kw)
+
+    def mount(self, prefix, adapter):
+        """بديل requests: مفيش connection pooling هنا، فبنحفظه وخلاص."""
+        self.adapters[str(prefix)] = adapter
+
+    def unmount(self, prefix):
+        self.adapters.pop(str(prefix), None)
 
     def close(self):
         pass
@@ -388,59 +397,179 @@ class _PoolManager(object):
         return self.request(method, url, **kwargs)
 
 
+# البدائل دي بتتحقن في sys.modules باسم المكتبة نفسها، فكل بديل لازم يكون
+# موديول حقيقي عنده __spec__. أول ما نلحق كلاس (زي ما كان بيحصل مع requests)
+# أو موديول من غير __spec__، أي سكريبت بيسأل
+# importlib.util.find_spec("requests") بيرمي
+# ValueError: requests.__spec__ is not set وبيقف قبل ما يشتغل خالص.
+
+STAND_IN_ORIGIN = "phone-bot-standin"
+
+
+class _HTTPAdapter(object):
+    """بديل requests.adapters.HTTPAdapter: بيحفظ الإعدادات وخلاص."""
+
+    def __init__(self, *args, **kwargs):
+        self.max_retries = kwargs.get("max_retries", args[0] if args else 0)
+        self.options = dict(kwargs)
+
+    def close(self):
+        pass
+
+
+_REQUESTS_CODES = types.SimpleNamespace(
+    ok=200, created=201, accepted=202, no_content=204, moved_permanently=301,
+    found=302, not_modified=304, bad_request=400, unauthorized=401,
+    forbidden=403, not_found=404, method_not_allowed=405, conflict=409,
+    too_many_requests=429, server_error=500, service_unavailable=503)
+
+
+def _requests_request(method, url, **kwargs):
+    return _Session()._call(str(method).upper(), url, **kwargs)
+
+
+def _stand_in_spec(name, package=False):
+    """ModuleSpec حقيقي للبديل، عشان find_spec يرجّعه بدل ما يرمي ValueError."""
+    try:
+        spec = importlib.machinery.ModuleSpec(name, None, origin=STAND_IN_ORIGIN)
+    except Exception:
+        return None
+    if package:
+        spec.submodule_search_locations = []
+    return spec
+
+
+def _stand_in_module(name, attributes=None, package=False):
+    """موديول بديل بشكل موديول عادي: نفس الاسم، و__spec__، و__loader__."""
+    module = types.ModuleType(name)
+    for key, value in (attributes or {}).items():
+        setattr(module, key, value)
+    module.__spec__ = _stand_in_spec(name, package)
+    module.__loader__ = None
+    if package:
+        module.__path__ = []
+    return module
+
+
+def _register_stand_in(name, attributes=None, package=False):
+    module = _stand_in_module(name, attributes, package)
+    sys.modules[name] = module
+    return module
+
+
+def _repair_module_specs():
+    """أي موديول في sys.modules من غير __spec__ بياخد واحد، عشان فحص
+    السكريبتات بـ find_spec ما يقعش على موديول اتحقن من مكان تاني."""
+    for name, module in list(sys.modules.items()):
+        if name == "__main__" or not isinstance(module, types.ModuleType):
+            continue
+        if getattr(module, "__spec__", None) is not None:
+            continue
+        try:
+            path = getattr(module, "__path__", None)
+            spec = _stand_in_spec(name, package=path is not None)
+            if spec is not None and path is not None:
+                spec.submodule_search_locations = list(path)
+            module.__spec__ = spec
+        except Exception:
+            pass
+
+
+def _requests_stand_in():
+    """requests بديل كموديول حقيقي (مش كلاس) ومعاه أجزاءه المعروفة."""
+    exceptions = _register_stand_in("requests.exceptions", {
+        "RequestException": _RequestException, "Timeout": _Timeout,
+        "ConnectTimeout": _Timeout, "ReadTimeout": _Timeout,
+        "ConnectionError": _RequestException, "HTTPError": _RequestException,
+        "TooManyRedirects": _RequestException, "SSLError": _RequestException,
+        "ProxyError": _RequestException, "InvalidURL": _RequestException,
+        "MissingSchema": _RequestException, "InvalidSchema": _RequestException,
+        "ChunkedEncodingError": _RequestException,
+        "ContentDecodingError": _RequestException,
+        "JSONDecodeError": ValueError})
+    adapters = _register_stand_in("requests.adapters", {
+        "HTTPAdapter": _HTTPAdapter, "Retry": _Retry, "DEFAULT_RETRIES": 0})
+    structures = _register_stand_in("requests.structures", {
+        "CaseInsensitiveDict": _Headers, "LookupDict": dict})
+    sessions = _register_stand_in("requests.sessions", {
+        "Session": _Session, "session": _Session})
+    models = _register_stand_in("requests.models", {"Response": _Resp})
+    status_codes = _register_stand_in("requests.status_codes",
+                                      {"codes": _REQUESTS_CODES})
+    api = _register_stand_in("requests.api", {
+        "request": _requests_request,
+        "get": _Requests.get, "post": _Requests.post,
+        "put": lambda url, **kw: _Session().put(url, **kw),
+        "delete": lambda url, **kw: _Session().delete(url, **kw)})
+    return _stand_in_module("requests", {
+        "Session": _Session, "session": _Session, "Response": _Resp,
+        "RequestException": _RequestException, "Timeout": _Timeout,
+        "exceptions": exceptions, "adapters": adapters,
+        "structures": structures, "sessions": sessions, "models": models,
+        "api": api, "status_codes": status_codes, "codes": _REQUESTS_CODES,
+        "get": _Requests.get, "post": _Requests.post,
+        "put": lambda url, **kw: _Session().put(url, **kw),
+        "delete": lambda url, **kw: _Session().delete(url, **kw),
+        "request": _requests_request,
+        "__version__": "2.31.0+phone-bot-standin"}, package=True)
+
+
 def _install_stand_ins():
     if "requests" not in sys.modules and not _requests_ok():
-        sys.modules["requests"] = _Requests
+        sys.modules["requests"] = _requests_stand_in()
     if "urllib3" not in sys.modules and not _has_module("urllib3"):
-        pool = types.ModuleType("urllib3")
-        pool.PoolManager = _PoolManager
-        pool.HTTPConnectionPool = _PoolManager
-        pool.ProxyManager = _PoolManager
-        pool.Timeout = _Timeout
-        pool.exceptions = types.SimpleNamespace(
-            InsecureRequestWarning=_Urllib3Warning, SecurityWarning=_Urllib3Warning,
-            HTTPError=Exception, MaxRetryError=Exception, TimeoutError=Exception,
-            ConnectionError=Exception, SSLError=Exception, ProtocolError=Exception,
-            NewConnectionError=Exception, ProxyError=Exception, ReadTimeoutError=Exception)
-        pool.disable_warnings = lambda *a, **k: None
-        pool.__version__ = "stdlib"
-        pool.__path__ = []
-        pool.util = types.ModuleType("urllib3.util")
-        pool.util.__path__ = []
-        pool.util.retry = types.ModuleType("urllib3.util.retry")
-        pool.util.retry.Retry = _Retry
-        pool.util.Timeout = _Timeout
-        sys.modules["urllib3.util"] = pool.util
-        sys.modules["urllib3.util.retry"] = pool.util.retry
-        sys.modules["urllib3"] = pool
+        retry = _register_stand_in("urllib3.util.retry", {"Retry": _Retry})
+        util = _register_stand_in("urllib3.util", {"Timeout": _Timeout,
+                                                   "retry": retry}, package=True)
+        util.retry = retry
+        pool = _register_stand_in("urllib3", {
+            "PoolManager": _PoolManager,
+            "HTTPConnectionPool": _PoolManager,
+            "ProxyManager": _PoolManager,
+            "Timeout": _Timeout,
+            "Retry": _Retry,
+            "exceptions": types.SimpleNamespace(
+                InsecureRequestWarning=_Urllib3Warning,
+                SecurityWarning=_Urllib3Warning,
+                HTTPError=Exception, MaxRetryError=Exception,
+                TimeoutError=Exception, ConnectionError=Exception,
+                SSLError=Exception, ProtocolError=Exception,
+                NewConnectionError=Exception, ProxyError=Exception,
+                ReadTimeoutError=Exception),
+            "disable_warnings": lambda *a, **k: None,
+            "util": util,
+            "__version__": "stdlib"}, package=True)
+    requests_module = sys.modules.get("requests")
+    urllib3_module = sys.modules.get("urllib3")
+    if (getattr(getattr(requests_module, "__spec__", None), "origin", "") ==
+            STAND_IN_ORIGIN and isinstance(urllib3_module, types.ModuleType)):
+        packages = _register_stand_in("requests.packages",
+                                      {"urllib3": urllib3_module}, package=True)
+        sys.modules["requests.packages.urllib3"] = urllib3_module
+        requests_module.packages = packages
     if "rich" not in sys.modules:
         try:
             import rich  # noqa: F401
         except ImportError:
-            rich = types.ModuleType("rich")
-            console = types.ModuleType("rich.console")
-            console.Console = _Console
-            panel = types.ModuleType("rich.panel")
-            panel.Panel = _Panel
-            text = types.ModuleType("rich.text")
-            text.Text = _Text
-            prompt = types.ModuleType("rich.prompt")
-            prompt.Prompt = _Prompt
-            progress = types.ModuleType("rich.progress")
-            for name in ("SpinnerColumn", "BarColumn", "TextColumn", "TaskProgressColumn",
-                         "MofNCompleteColumn", "TimeElapsedColumn", "TimeRemainingColumn"):
-                setattr(progress, name, _Widget)
-            progress.Progress = _Progress
-            for name, module in (("console", console), ("panel", panel), ("text", text),
-                                 ("prompt", prompt), ("progress", progress)):
-                sys.modules["rich." + name] = module
-                setattr(rich, name, module)
-            sys.modules["rich"] = rich
+            parts = {}
+            widgets = ("SpinnerColumn", "BarColumn", "TextColumn",
+                       "TaskProgressColumn", "MofNCompleteColumn",
+                       "TimeElapsedColumn", "TimeRemainingColumn")
+            for name, attributes in (
+                    ("console", {"Console": _Console}),
+                    ("panel", {"Panel": _Panel}),
+                    ("text", {"Text": _Text}),
+                    ("prompt", {"Prompt": _Prompt}),
+                    ("progress", dict([("Progress", _Progress)] +
+                                      [(widget, _Widget) for widget in widgets]))):
+                parts[name] = _register_stand_in("rich." + name, attributes)
+            _register_stand_in("rich", dict(parts), package=True)
     try:
         import rich.prompt as _real_prompt
         _real_prompt.Prompt.ask = staticmethod(_Prompt.ask)
     except Exception:
         pass
+    _repair_module_specs()
 
 
 # =====================================================================
@@ -3004,7 +3133,7 @@ class Telegram(object):
     def send(self, chat_id, text, keyboard=None, markdown_html=False):
         if not chat_id:
             return
-        text = (text or "").strip("\n")
+        text = strip_ansi(text or "").strip("\n")
         if not text:
             return
         while text:
@@ -3316,6 +3445,9 @@ def numbered_options(prompt):
 
 # ================== قوائم السكريبتات كأزرار ==================
 
+HEAD_LINE_MAX = 60        # أقصى طول للسطر اللي بيظهر فوق الأزرار
+OPTION_ROW_MAX = 26       # مجموع طول الأزرار في الصف الواحد
+CHOOSE_LINE = "اختار من الأزرار 👇"
 OPTION_MAX = 12           # أقصى عدد اختيارات في القائمة الواحدة
 OPTION_LINE_MAX = 60      # أقصى طول لسطر الاختيار
 OPTION_LABEL_MAX = 40     # أقصى طول لنص الزرار
@@ -3364,7 +3496,12 @@ def _block_options(block, allow_plain):
         else:
             pairs.append((line, None))
     if numbered and numbered != len(pairs):
-        return []          # قائمة مختلطة: مش واضحة
+        # أول سطر عنوان للقائمة (زي اسم البانل) مش اختيار
+        if numbered == len(pairs) - 1 and not OPTION_NUMBER_RE.match(lines[0]):
+            pairs = pairs[1:]
+            numbered = len(pairs)
+        else:
+            return []      # قائمة مختلطة: مش واضحة
     if not numbered:
         if not allow_plain:
             return []
@@ -3399,14 +3536,34 @@ def menu_options(prompt):
     return []
 
 
+def option_rows(buttons, sizes):
+    """الأزرار في صفوف مرتبة: اتنين في الصف لو الكلام قصير."""
+    rows, row, width = [], [], 0
+    for button, size in zip(buttons, sizes):
+        if row and width + size > OPTION_ROW_MAX:
+            rows.append(row)
+            row, width = [], 0
+        row.append(button)
+        width += size
+        if width >= OPTION_ROW_MAX:
+            rows.append(row)
+            row, width = [], 0
+    if row:
+        rows.append(row)
+    return rows
+
+
 def option_keyboard(prompt):
     """زرار لكل اختيار، بنفس الترتيب والنص، وتحتها زرار الرجوع."""
-    rows = []
-    for label, answer in menu_options(prompt):
-        shown = label if len(label) <= OPTION_LABEL_MAX else label[:OPTION_LABEL_MAX - 1] + "…"
-        rows.append([{"text": shown, "callback_data": "ans:" + answer}])
-    if not rows:
+    options = menu_options(prompt)
+    if not options:
         return None
+    buttons, sizes = [], []
+    for label, answer in options:
+        shown = label if len(label) <= OPTION_LABEL_MAX else label[:OPTION_LABEL_MAX - 1] + "…"
+        buttons.append({"text": shown, "callback_data": "ans:" + answer})
+        sizes.append(len(shown))
+    rows = option_rows(buttons, sizes)
     rows.append([BACK_BUTTON])
     return {"inline_keyboard": rows}
 
@@ -3944,7 +4101,7 @@ LAST_QUESTION = {"text": ""}
 
 def last_question_line():
     """آخر سؤال اتسأل، عشان رسالة المهلة تقول هو كان بيسأل عن إيه."""
-    text = (LAST_QUESTION.get("text") or "").strip()
+    text = strip_ansi(LAST_QUESTION.get("text") or "").strip()
     if not text:
         return ""
     line = [part for part in text.splitlines() if part.strip()][-1]
@@ -3958,21 +4115,27 @@ def start_card():
 
 
 def result_card(name, code, secs, body):
-    """كارت النتيجة: ✅/❌، الاسم، المدة، والمخرجات في بلوك مونوسبيس."""
+    """كارت النتيجة: سطر واحد، وبعده بس اللي لسه ما ظهرش في الشات."""
     ok = code == 0
-    head = "%s <b>%s</b> — %sث" % ("✅" if ok else "❌", html.escape(name), secs)
+    label = "<b>%s</b>" % html.escape(name)
     if code == "timeout":
-        head += "\n⏱ وقف بعد %d ثانية" % TIMEOUT
-    elif code == "input_timeout":
+        return "⏱ %s — وقف بعد %d ثانية" % (label, TIMEOUT)
+    if code == "input_timeout":
         asked = last_question_line()
-        head += "\n⏱ مفيش رد على السؤال" + (": %s" % html.escape(asked) if asked else "")
-    elif code == "cancelled":
-        head += "\n🛑 اتلغى"
-    elif not ok:
-        head += "\nكود %s" % html.escape(str(code))
-    if body:
-        return head + "\n<pre>" + html.escape(strip_ansi(body[:3200])) + "</pre>"
-    return head + "\n<i>مفيش مخرجات</i>"
+        return "⏱ %s — مفيش رد" % label + (": %s" % html.escape(asked) if asked else "")
+    if code == "cancelled":
+        return "🛑 %s — اتلغى" % label
+    left = tidy_text(_drop_sent(tidy_text(body or "")),
+                     max_lines=6 if ok else 1, max_chars=600 if ok else 120)
+    if not ok:
+        detail = left.split(":", 1)[-1].strip()
+        if detail and len(detail) >= 6 and _norm(detail) in _norm(LIVE.get("sent_text") or ""):
+            left = ""
+        return "❌ %s — %s" % (label, html.escape(left) if left
+                                else "كود %s" % html.escape(str(code)))
+    if left:
+        return "✅ %s — %sث\n<pre>%s</pre>" % (label, secs, html.escape(left))
+    return "✅ %s — %sث" % (label, secs)
 
 
 def result_keyboard(name):
@@ -4027,7 +4190,7 @@ LIVE_IDLE_SECONDS = 2.0
 LIVE_LOCK = threading.Lock()
 LIVE = {"active": False, "call": None, "chat_id": None, "msg_id": None,
         "last": "", "at": 0.0, "lines": [], "cur": [], "overwrite": False,
-        "thread": None}
+        "thread": None, "sent_text": "", "last_chunk": ""}
 
 
 ANSI_RE = re.compile(
@@ -4100,10 +4263,15 @@ def live_send_chunk(text):
     if current:
         parts.append(current)
     for part in parts:
+        chunk = tidy_text(part)[:3800]
+        if chunk.strip() and chunk.strip() == (LIVE.get("last_chunk") or "").strip():
+            continue                      # نفس الكلام بالظبط، مش هيتبعت مرتين ورا بعض
         try:
             LIVE["call"]("sendMessage", {"chat_id": LIVE["chat_id"],
-                                         "text": part[:3800],
+                                         "text": chunk,
                                          "disable_web_page_preview": True})
+            LIVE["last_chunk"] = chunk
+            LIVE["sent_text"] = ((LIVE.get("sent_text") or "") + "\n" + chunk)[-20000:]
         except Exception:
             pass
 
@@ -4116,6 +4284,81 @@ def clean_output(text):
             line = parts[-1] if parts else ""
         out.append(line)
     return "\n".join(out)
+
+
+def _norm(text):
+    """مفتاح مقارنة: من غير ألوان ولا مسافات."""
+    return re.sub(r"\s+", "", strip_ansi(text or ""))
+
+
+def tidy_text(text, max_lines=None, max_chars=None):
+    """نص مرتب: من غير ألوان ولا إطارات ولا سطور فاضية ولا بلوك متكرر."""
+    blocks = []
+    for block in re.split(r"\n\s*\n", strip_ansi(text or "")):
+        lines = []
+        for raw in block.splitlines():
+            if _is_border(raw):
+                continue
+            line = _option_line(raw)
+            if not line:
+                continue
+            if lines and _norm(line) == _norm(lines[-1]):
+                continue
+            lines.append(line)
+        if not lines:
+            continue
+        if blocks and [_norm(line) for line in lines] == [_norm(line) for line in blocks[-1]]:
+            continue
+        blocks.append(lines)
+    lines = [line for block in blocks for line in block]
+    if max_lines and len(lines) > max_lines:
+        lines = lines[-max_lines:]
+    text = "\n".join(lines)
+    if max_chars and len(text) > max_chars:
+        text = text[-max_chars:].split("\n", 1)[-1]
+    return text
+
+
+def _drop_sent(text):
+    """بنشيل أي سطر اتبعت خلاص في البث، عشان ميتكتبش مرتين."""
+    sent = LIVE.get("sent_text") or ""
+    if not sent or not text:
+        return text
+    sent_lines = set(line for line in (_norm(raw) for raw in sent.splitlines()) if line)
+    haystack = _norm(sent)
+    out = []
+    for line in text.splitlines():
+        key = _norm(line)
+        if key and key in sent_lines:
+            sent_lines.discard(key)
+            continue
+        if key and len(key) >= 12 and key in haystack:
+            continue
+        out.append(line)
+    return "\n".join(out)
+
+
+def menu_echo(pending):
+    """سطر واحد بس فوق الأزرار بدل نص القائمة كله."""
+    lines = []
+    for raw in strip_ansi(pending or "").splitlines():
+        if _is_border(raw):
+            continue
+        line = _option_line(raw)
+        if not line:
+            continue
+        if OPTION_NUMBER_RE.match(line):
+            continue                      # سطر اختيار، بقى زرار
+        if line.endswith((":", "?", "؟")) and len(line) <= OPTION_LINE_MAX:
+            continue                      # عنوان القائمة
+        lines.append(line)
+    best = ""
+    for line in lines:
+        if len(line) > len(best):
+            best = line
+    if len(best) > HEAD_LINE_MAX:
+        best = best[:HEAD_LINE_MAX - 1].rstrip() + "…"
+    return best or CHOOSE_LINE
 
 
 def live_tick(force=False):
@@ -4167,16 +4410,18 @@ def live_loop():
             pass
 
 
-def live_start(call, chat_id):
+def live_start(call, chat_id, label=""):
     """رسالة تقدم واحدة بتتعدّل، وكل سطر جديد بيتبعت لوحده."""
     LIVE.update({"active": True, "call": call, "chat_id": chat_id,
                  "msg_id": None, "last": "", "at": 0.0, "partial": [],
-                 "redraw": "", "queue": [], "last_output_at": 0.0})
+                 "redraw": "", "queue": [], "last_output_at": 0.0,
+                 "sent_text": "", "last_chunk": ""})
+    head = "⏳ %s…" % label if label else "⏳ شغّال…"
     try:
-        result = call("sendMessage", {"chat_id": chat_id, "text": "⏳ شغّال…",
+        result = call("sendMessage", {"chat_id": chat_id, "text": head,
                                       "disable_web_page_preview": True})
         LIVE["msg_id"] = (result or {}).get("message_id")
-        LIVE["last"] = "⏳ شغّال…"
+        LIVE["last"] = head
         LIVE["at"] = time.time()
     except Exception:
         pass
@@ -4207,6 +4452,15 @@ def live_stop():
             call("deleteMessage", {"chat_id": chat_id, "message_id": msg_id})
         except Exception:
             pass
+
+
+def live_consume():
+    """السطور اللي هتتبعت مع السؤال مش محتاجة تتبعت تاني في البث."""
+    with LIVE_LOCK:
+        LIVE["queue"] = []
+        LIVE["partial"] = []
+        LIVE["redraw"] = ""
+
 
 # Pip installs are deliberately allow-listed: imports from user scripts are
 # never passed as arbitrary distribution names to pip.
@@ -4437,10 +4691,19 @@ class Runner(object):
         pending = self.tee.take()
         question = (pending.strip() + "\n\n" + str(prompt).strip()).strip()
         LAST_QUESTION["text"] = question
-        if question:
-            self.telegram.send(SESSION["chat_id"], question,
-                               keyboard=answer_keyboard(question))
-        elif not (self.telegram.last_text or "").rstrip().endswith((":", "?", "؟")):
+        keyboard = answer_keyboard(question)
+        if keyboard and menu_options(question):
+            shown = menu_echo(_drop_sent(pending))     # سطر واحد فوق الأزرار
+        else:
+            shown = tidy_text(_drop_sent(tidy_text(question)), max_lines=6,
+                              max_chars=600)
+        live_consume()
+        if shown:
+            self.telegram.send(SESSION["chat_id"], shown, keyboard=keyboard)
+        elif keyboard:
+            self.telegram.send(SESSION["chat_id"], CHOOSE_LINE, keyboard=keyboard)
+        elif not question and not (self.telegram.last_text or "").rstrip().endswith(
+                (":", "?", "؟")):
             self.telegram.send(SESSION["chat_id"], "السكريبت بيسأل (مفيش نص):")
         SESSION["waiting"] = True
         SESSION["answer"] = None
@@ -4463,7 +4726,8 @@ class Runner(object):
         started = time.time()
         status = None
         code = 0
-        live_start(lambda method, params: self.telegram.call(method, **params), chat_id)
+        live_start(lambda method, params: self.telegram.call(method, **params),
+                   chat_id, script_name(name))
         try:
             _install_stand_ins()
             ensure_script_dependencies(source)
@@ -4925,7 +5189,6 @@ def handle_callback(telegram, runner, owner, cb):
         return telegram.send(chat_id, "مفيش سكريبت اسمه %s. /list" % name)
     if RUNNING:
         return telegram.send(chat_id, "فيه سكريبت شغال دلوقتي. استنى يخلص أو ابعت /cancel.")
-    telegram.send(chat_id, "بشغّل %s..." % name)
     runner.start(chat_id, name, source)
 
 
