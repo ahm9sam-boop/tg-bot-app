@@ -2878,11 +2878,94 @@ if __name__ == "__main__":
         print(color(f"\nحدث خطأ غير متوقع: {exc}", C.RED))
 '''
 
+# =====================================================================
+# هدية اتصالات: منطق تسجيل الدخول مكتوب مرة واحدة هنا، ومنه بيطلع
+# سكريبتين بنفس الكود — واحد لهدايا الستريمنج وواحد لهدايا السوشيال.
+# =====================================================================
+
+ETISALAT_GIFT_TEMPLATE = r'''# -*- coding: utf-8 -*-
+"""هدية اتصالات: تفعيل __PRODUCT_NAME__.
+
+البيانات بتتقرا من متغيرات البيئة الأول (ETISALAT_NUMBER، ETISALAT_EMAIL،
+ETISALAT_PASSWORD)، ولو مش موجودة بيسأل هنا في الشات زي أي سكريبت تاني.
+الباسورد مش بيظهر في أي مخرجات.
+"""
+
+import base64
+import os
+
+import requests
+
+
+def _env(name):
+    return (os.environ.get(name) or "").strip()
+
+
+def _header(headers, name):
+    """قراءة هيدر مهما كانت حالة حروفه."""
+    try:
+        return headers[name]
+    except (KeyError, TypeError):
+        for key, value in headers.items():
+            if key.lower() == name.lower():
+                return value
+    raise KeyError(name)
+
+
+def main():
+    number = _env("ETISALAT_NUMBER")
+    if not number:
+        number = input("رقمك: ").strip()
+    password = os.environ.get("ETISALAT_PASSWORD") or ""
+    if not password:
+        password = input("كلمة السر: ")
+    email = _env("ETISALAT_EMAIL")
+    if not email:
+        email = input("الإيميل: ").strip()
+
+    num = number[1:] if "011" in number else number
+    auth = base64.b64encode((email + ":" + password).encode("ascii")).decode("ascii")
+    xauth = "Basic " + auth
+    urllog = "https://mab.etisalat.com.eg:11003/Saytar/rest/authentication/loginWithPlan"
+    headerslog = {"applicationVersion":"2","applicationName":"MAB","Accept":"text/xml","Authorization":xauth,"APP-BuildNumber":"964","APP-Version":"27.0.0","OS-Type":"Android","OS-Version":"12","APP-STORE":"GOOGLE","Is-Corporate":"false","Content-Type":"text/xml; charset=UTF-8","Host":"mab.etisalat.com.eg:11003","Connection":"Keep-Alive","User-Agent":"okhttp/5.0.0-alpha.11"}
+    datalog = "<?xml version='1.0' encoding='UTF-8' standalone='yes' ?><loginRequest><deviceId></deviceId><firstLoginAttempt>true</firstLoginAttempt><modelType></modelType><osVersion></osVersion><platform>Android</platform><udid></udid></loginRequest>"
+    log = requests.post(urllog, headers=headerslog, data=datalog)
+    if "true" in log.text:
+        ck = _header(log.headers, "Set-Cookie").split(";")[0]
+        br = _header(log.headers, "auth")
+        urlsub = "https://mab.etisalat.com.eg:11003/Saytar/rest/servicemanagement/submitOrderV2"
+        datasub = "<?xml version='1.0' encoding='UTF-8' standalone='yes'?><submitOrderRequest><mabOperation></mabOperation><msisdn>%s</msisdn><operation>REDEEM</operation><productName>__PRODUCT_NAME__</productName></submitOrderRequest>" % (num)
+        headerssub = {'applicationVersion':'2','applicationName':'MAB','Accept':'text/xml','Cookie':ck,'Language':'ar','APP-BuildNumber':'10501','APP-Version':'30.2.0','OS-Type':'Android','OS-Version':'7.1.2','APP-STORE':'GOOGLE','auth':"Bearer " + br,'Is-Corporate':'false','Content-Type':'text/xml; charset=UTF-8','Host':'mab.etisalat.com.eg:11003','Connection':'Keep-Alive','User-Agent':'okhttp/5.0.0-alpha.11'}
+        subs = requests.post(urlsub, headers=headerssub, data=datasub).text
+        if "true" in subs:
+            print("✅ تم تفعيل هديتك من اتصالات")
+        else:
+            print("⚠️ البيانات غير صحيحة أو العرض متفعل بالفعل")
+    else:
+        print("❌ الرقم أو كلمة السر غير صحيحة")
+
+
+if __name__ == "__main__":
+    main()
+'''
+
+ETISALAT_GIFT_PRODUCTS = [
+    ("etisalat_gift_stream", "DOWNLOAD_GIFT_2_STREAMING_UNITS"),
+    ("etisalat_gift_social", "DOWNLOAD_GIFT_1_SOCIAL_UNITS"),
+]
+
+
+def etisalat_gift_script(product_name):
+    """السكريبت كامل زي ما هو، بس باسم المنتج اللي بيتفعّل."""
+    return ETISALAT_GIFT_TEMPLATE.replace("__PRODUCT_NAME__", product_name)
+
+
 DEFAULT_SCRIPTS = [("kero", EMBEDDED), ("Tofas", EMBEDDED_TOFAS),
                    ("etisalat", EMBEDDED_ETISALAT),
                    ("my_etisalat", EMBEDDED_MY_ETISALAT),
                    ("del_accounts", EMBEDDED_DEL_ACCOUNTS),
-                   ("Twist_Music_Kemo_v4", EMBEDDED_TWIST)]
+                   ("Twist_Music_Kemo_v4", EMBEDDED_TWIST)] + [
+    (name, etisalat_gift_script(product)) for name, product in ETISALAT_GIFT_PRODUCTS]
 SEED_MARKER = os.path.join(HERE, ".seeded.json")
 
 
@@ -3093,7 +3176,8 @@ MENU = [
     {"key": "net", "label": "\U0001F310 النت المجاني",
      "items": [
          {"key": "etisalat", "label": "اتصالات",
-          "scripts": ["etisalat", "my_etisalat", "del_accounts", "Twist_Music_Kemo_v4"]},
+          "scripts": ["etisalat", "my_etisalat", "del_accounts", "Twist_Music_Kemo_v4",
+                      "etisalat_gift_stream", "etisalat_gift_social"]},
          {"key": "vodafone", "label": "فودافون", "scripts": []},
          {"key": "orange", "label": "اورنج", "scripts": []},
          {"key": "we", "label": "we", "scripts": []},
@@ -3147,14 +3231,17 @@ def two_per_row(buttons):
 
 
 def home_keyboard(admin=False):
-    """قائمة الأقسام: الأقسام، كل السكريبتات، تواصل، إضافة، ورجوع للترحيب."""
+    """قائمة الأقسام: الأقسام، كل السكريبتات، تواصل، إضافة، ورجوع للترحيب.
+
+    زرار «المستخدمين» بيظهر للأدمن بس.
+    """
     rows = [[{"text": section["label"], "callback_data": "sec:" + section["key"]}]
             for section in MENU]
     rows.append([ALL_BUTTON])
     rows.append([CONTACT_BUTTON])
     rows.append([ADD_BUTTON])
     if admin:
-        rows.append([ADMIN_BUTTON])
+        rows.append([USERS_BUTTON])
     return {"inline_keyboard": rows}
 
 
@@ -3227,8 +3314,111 @@ def numbered_options(prompt):
     return sorted(found) if len(found) >= 2 else []
 
 
+# ================== قوائم السكريبتات كأزرار ==================
+
+OPTION_MAX = 12           # أقصى عدد اختيارات في القائمة الواحدة
+OPTION_LINE_MAX = 60      # أقصى طول لسطر الاختيار
+OPTION_LABEL_MAX = 40     # أقصى طول لنص الزرار
+BOX_CHARS = " \t│┃║|╭╮╰╯┌┐└┘├┤┬┴┼╔╗╚╝╠╣╦╩╬─═-_="
+BOX_ONLY_RE = re.compile(r"^[\s│┃║|╭╮╰╯┌┐└┘├┤┬┴┼╔╗╚╝╠╣╦╩╬─═\-_=]+$")
+OPTION_NUMBER_RE = re.compile(r"^\[?\s*(\d{1,2})\s*[\)\].:\-]\s*(.+)$")
+CHOICE_WORDS_RE = re.compile(r"(select|choose|choice|option|اختر|اختيار|اختار)", re.I)
+CONTINUE_RE = re.compile(r"(اضغط|دوس|press)\s*(على)?\s*(enter|إدخال|انتر)", re.I)
+
+
+def _option_line(raw):
+    """بنشيل الألوان وإطار الصندوق من السطر قبل ما نقراه."""
+    line = strip_ansi(raw or "")
+    return line.strip(BOX_CHARS).strip()
+
+
+def _is_border(raw):
+    """سطر رسم صندوق بس، مفيش كلام فيه."""
+    line = strip_ansi(raw or "").strip()
+    return bool(line) and bool(BOX_ONLY_RE.match(line))
+
+
+def _block_options(block, allow_plain):
+    """اختيارات البلوك: [(نص الزرار, الرد)] أو [] لو مش قائمة."""
+    lines = []
+    for raw in (block or "").splitlines():
+        if _is_border(raw):
+            continue
+        line = _option_line(raw)
+        if line:
+            lines.append(line)
+    # سطر عنوان في أول القائمة (بينتهي بـ :) مش اختيار
+    if len(lines) > 2 and lines[0].endswith((":", "?", "؟")):
+        lines = lines[1:]
+    if len(lines) < 2 or len(lines) > OPTION_MAX:
+        return []
+    if any(len(line) > OPTION_LINE_MAX or "://" in line for line in lines):
+        return []
+    numbered = 0
+    pairs = []
+    for line in lines:
+        match = OPTION_NUMBER_RE.match(line)
+        if match:
+            numbered += 1
+            pairs.append((match.group(2).strip(), match.group(1)))
+        else:
+            pairs.append((line, None))
+    if numbered and numbered != len(pairs):
+        return []          # قائمة مختلطة: مش واضحة
+    if not numbered:
+        if not allow_plain:
+            return []
+        if any(line.endswith((":", "?", "؟")) for line in lines):
+            return []
+        if any("|" in line for line in lines):
+            return []          # سطور تقارير/تقدّم، مش اختيارات
+        pairs = [(line, str(index)) for index, line in enumerate(lines, 1)]
+    return [(label, answer) for label, answer in pairs if label and answer]
+
+
+def menu_options(prompt):
+    """قائمة الاختيارات اللي قبل سؤال السكريبت، بالترتيب.
+
+    المرقّمة بترجع رقمها، واللي من غير أرقام (زي قائمة اتشال منها الترقيم)
+    بترجع ترتيبها، وده بس لو سؤال السكريبت نفسه بيسأل على اختيار.
+    """
+    text = strip_ansi(prompt or "")
+    blocks = [block for block in re.split(r"\n\s*\n", text) if block.strip()]
+    if not blocks:
+        return []
+    if len(blocks) > 1:
+        allow_plain = bool(CHOICE_WORDS_RE.search(blocks[-1]))
+        candidates = blocks[:-1]
+    else:
+        allow_plain = False
+        candidates = blocks
+    for block in reversed(candidates):
+        options = _block_options(block, allow_plain)
+        if options:
+            return options
+    return []
+
+
+def option_keyboard(prompt):
+    """زرار لكل اختيار، بنفس الترتيب والنص، وتحتها زرار الرجوع."""
+    rows = []
+    for label, answer in menu_options(prompt):
+        shown = label if len(label) <= OPTION_LABEL_MAX else label[:OPTION_LABEL_MAX - 1] + "…"
+        rows.append([{"text": shown, "callback_data": "ans:" + answer}])
+    if not rows:
+        return None
+    rows.append([BACK_BUTTON])
+    return {"inline_keyboard": rows}
+
+
 def answer_keyboard(prompt):
-    """أزرار بأرقام القائمة، لو فيه قائمة. غير كده None."""
+    """كيبورد السؤال: أزرار الاختيارات، أو أرقام القائمة، أو زرار متابعة."""
+    keyboard = option_keyboard(prompt)
+    if keyboard:
+        return keyboard
+    if CONTINUE_RE.search(strip_ansi(prompt or "")):
+        return {"inline_keyboard": [[{"text": "\u25b6\ufe0f متابعة", "callback_data": "ans:"}],
+                                    [BACK_BUTTON]]}
     numbers = numbered_options(prompt)
     if not numbers:
         return None
@@ -3240,13 +3430,16 @@ def answer_keyboard(prompt):
             row = []
     if row:
         rows.append(row)
+    rows.append([BACK_BUTTON])
     return {"inline_keyboard": rows}
 
 
 def script_emoji(name):
     """ايموجي ثابت لكل سكريبت، ومش بيتكرر لو الإسمين طلعوا نفس الإيموجي."""
     fixed = {"kero": "\U0001F4D5", "Tofas": "\U0001F680", "gemini": "\U0001F9E0",
-             "Twist_Music_Kemo_v4": "\U0001F3B5"}
+             "Twist_Music_Kemo_v4": "\U0001F3B5",
+             "etisalat_gift_stream": "\U0001F3AC",
+             "etisalat_gift_social": "\U0001F4AC"}
     if name in fixed:
         return fixed[name]
     return SCRIPT_EMOJIS[sum(ord(ch) for ch in name) % len(SCRIPT_EMOJIS)]
@@ -3279,439 +3472,14 @@ def is_admin(user, owner):
 
 
 def notify_owner(telegram, owner, user, note=""):
-    """بعت للمالك إن حد تاني بيستخدم البوت (من غير ما نمنعه)."""
-    if not owner:
-        return
-    name = " ".join(part for part in ((user.get("first_name") or ""),
-                                      (user.get("last_name") or "")) if part)
-    handle = ("@" + user["username"]) if user.get("username") else ("id %s" % user.get("id"))
-    try:
-        telegram.send(owner, "📨 استخدام جديد\nمن: %s (%s)\n\n%s"
-                      % (name or "بدون اسم", handle, (note or "")[:1200]))
-    except Exception as exc:
-        log("notify owner: %s" % exc)
+    """باتش الخصوصية: بنسجّل المستخدم بس، مفيش أي رسالة بتتبعت للمالك."""
+    remember_user(user)
 
 
 def forward_to_owner(telegram, owner, chat_id, user, msg):
-    """رسالة من حد غريب: بتوصل للمالك بدل ما تتجاهل، والغريب بياخد رد قصير."""
-    text = (msg.get("text") or "").strip()
-    name = " ".join(part for part in ((user.get("first_name") or ""),
-                                      (user.get("last_name") or "")) if part)
-    handle = ("@" + user["username"]) if user.get("username") else ("id %s" % user.get("id"))
-    if not text and not msg.get("document"):
-        return
-    body = text or ("[%s]" % ("ملف" if msg.get("document") else "رسالة مش نص"))
-    telegram.send(owner, "📨 رسالة جديدة\nمن: %s (%s)\n\n%s"
-                  % (name or "بدون اسم", handle, body[:1500]))
-    try:
-        telegram.send(chat_id, "وصلت رسالتك للأدمن ✅ هيرد عليك في أقرب وقت.")
-    except Exception as exc:
-        log("ack stranger: %s" % exc)
+    """باتش الخصوصية: مفيش تحويل رسايل للمالك خلاص."""
+    remember_user(user)
 
-
-# =====================================================================
-# بوابة الاشتراك
-# صاحب البوت وأي حد في قائمة الصلاحيات بيدخلوا على طول.
-# أي حد تاني: لازم يكون عضو في الجروب، ويجيب ٣ من صحابه يدخلوا من لينكه.
-# =====================================================================
-
-GATE_GROUP = (os.environ.get("GATE_GROUP") or "@Quero0000").strip()
-GATE_GROUP_URL = "https://t.me/" + GATE_GROUP.lstrip("@")
-GATE_TARGET = 3
-GATE_STATE_PATH = os.path.join(HERE, "gate_state.json")
-GATE_CACHE = 300        # ثانية قبل ما نسأل تيليجرام تاني على العضوية
-GATE_ADMINS = {7210224752}
-GATE = {"loaded": False, "users": {}, "allowed": [], "bot": "", "pending": {},
-        "extra": set()}
-AR_DIGITS = str.maketrans("0123456789", "\u0660\u0661\u0662\u0663\u0664\u0665\u0666\u0667\u0668\u0669")
-
-JOIN_BUTTON = {"text": "\U0001F6AA انضم للجروب", "url": GATE_GROUP_URL}
-CHECK_BUTTON = {"text": "\u2705 تحقق", "callback_data": "gate:check"}
-REFRESH_BUTTON = {"text": "\U0001F504 تحديث", "callback_data": "gate:check"}
-ADMIN_BUTTON = {"text": "\U0001F465 الصلاحيات", "callback_data": "adm:list"}
-
-
-def ar_num(value):
-    """أرقام عربية للعد: ١ من ٣."""
-    return str(value).translate(AR_DIGITS)
-
-
-def gate_whitelist(owner):
-    """صاحب البوت + الأرقام في الوايت ليست (من الإعدادات أو من GATE_WHITELIST)."""
-    ids = set(GATE_ADMINS)
-    if owner:
-        ids.add(int(owner))
-    ids |= set(GATE["extra"])
-    for part in re.split(r"[,\s]+", os.environ.get("GATE_WHITELIST") or ""):
-        part = part.strip()
-        if part.lstrip("-").isdigit():
-            ids.add(int(part))
-    return ids
-
-
-def gate_key(entry):
-    """شكل موحّد للصلاحية: @username أو رقم."""
-    text = (entry or "").strip()
-    if text.startswith("@"):
-        text = text[1:]
-    if text.isdigit():
-        return text
-    if re.match(r"^[A-Za-z][A-Za-z0-9_]{3,31}$", text):
-        return "@" + text
-    return ""
-
-
-def gate_admin(owner, user):
-    """الأدمن أو حد في قائمة الصلاحيات: بيدخل من غير أي شرط."""
-    if isinstance(user, dict):
-        user_id = user.get("id")
-        username = (user.get("username") or "").strip().lower()
-    else:
-        user_id, username = user, ""
-    try:
-        uid = int(user_id or 0)
-    except (TypeError, ValueError):
-        uid = 0
-    if uid and uid in gate_whitelist(owner):
-        return True
-    if not uid and not username:
-        return False
-    gate_load()
-    allowed = [str(item).lower() for item in GATE["allowed"]]
-    if uid and str(uid) in allowed:
-        return True
-    return bool(username) and ("@" + username) in allowed
-
-
-def gate_load():
-    """بنقرا العدادات والصلاحيات من الملف جانب البوت، فبتفضل بعد أي قفل وفتح."""
-    if GATE["loaded"]:
-        return
-    GATE["loaded"] = True
-    try:
-        with io.open(GATE_STATE_PATH, encoding="utf-8") as fh:
-            data = json.load(fh)
-    except Exception:
-        data = None
-    users = (data or {}).get("users")
-    if isinstance(users, dict):
-        GATE["users"] = users
-    allowed = (data or {}).get("allowed")
-    if isinstance(allowed, list):
-        GATE["allowed"] = [str(item) for item in allowed]
-
-
-def gate_save():
-    """بنحفظ العدادات والصلاحيات في gate_state.json جانب البوت."""
-    try:
-        with io.open(GATE_STATE_PATH, "w", encoding="utf-8") as fh:
-            fh.write(json.dumps({"users": GATE["users"], "allowed": GATE["allowed"]},
-                                ensure_ascii=False))
-    except OSError as exc:
-        log("gate save: %s" % exc)
-
-
-def gate_record(user_id):
-    """سجل المستخدم، وبيرجع (السجل، أول مرة نشوفه ولا لأ)."""
-    key = str(user_id)
-    rec = GATE["users"].get(key)
-    if rec is None:
-        rec = {"first": int(time.time()), "ref": 0, "member": False,
-               "checked": 0, "credited": False, "invited": []}
-        GATE["users"][key] = rec
-        return rec, True
-    return rec, False
-
-
-def gate_ref(text):
-    """لينك الدعوة بيوصل في /start ref_123."""
-    parts = (text or "").split()
-    if not parts or not parts[0].lower().startswith("/start"):
-        return 0
-    for part in parts[1:]:
-        if part.lower().startswith("ref_"):
-            num = part[4:].strip()
-            if num.isdigit():
-                return int(num)
-    return 0
-
-
-def gate_member(telegram, user_id, force=False):
-    """True عضو، False مش عضو، None مش عارفين (تيليجرام مردّش)."""
-    rec, _fresh = gate_record(user_id)
-    now = int(time.time())
-    checked = int(rec.get("checked") or 0)
-    if not force and checked and now - checked < GATE_CACHE:
-        return bool(rec.get("member"))
-    try:
-        info = telegram.call("getChatMember", chat_id=GATE_GROUP, user_id=int(user_id)) or {}
-    except Exception as exc:
-        log("getChatMember: %s" % exc)
-        return None
-    status = info.get("status") or ""
-    joined = status in ("creator", "administrator", "member") or (
-        status == "restricted" and bool(info.get("is_member")))
-    rec["member"] = bool(joined)
-    rec["checked"] = now
-    return bool(joined)
-
-
-def gate_invites(user_id):
-    rec = GATE["users"].get(str(user_id)) or {}
-    return len(rec.get("invited") or [])
-
-
-def gate_credit(telegram, user_id, rec):
-    """لو المستخدم ده جه من لينك حد، بنحسبه لصاحبه مرة واحدة بس."""
-    if rec.get("credited") or not rec.get("member"):
-        return
-    ref = int(rec.get("ref") or 0)
-    if not ref or ref == int(user_id) or str(ref) not in GATE["users"]:
-        rec["credited"] = True     # مش هيتحسب لحد، مش محتاجين نحاول تاني
-        return
-    inviter = GATE["users"][str(ref)]
-    invited = inviter.get("invited") or []
-    if int(user_id) not in invited:
-        invited.append(int(user_id))
-    inviter["invited"] = invited
-    rec["credited"] = True
-    gate_save()
-    if len(invited) == GATE_TARGET:
-        try:
-            telegram.send(ref, "✅ <b>البوت اتفتح لك</b>\n"
-                               "%s من صحابك دخلوا من لينكك. اختار القسم اللي تحبه."
-                          % ar_num(GATE_TARGET),
-                          keyboard=home_keyboard(), markdown_html=True)
-        except Exception as exc:
-            log("gate unlock msg: %s" % exc)
-
-
-def gate_username(telegram):
-    """اسم البوت، عشان نبني لينك الدعوة."""
-    if GATE["bot"]:
-        return GATE["bot"]
-    try:
-        me = telegram.call("getMe") or {}
-        GATE["bot"] = (me.get("username") or "").strip()
-    except Exception as exc:
-        log("getMe: %s" % exc)
-    if not GATE["bot"]:
-        GATE["bot"] = (os.environ.get("BOT_USERNAME") or "").strip()
-    return GATE["bot"]
-
-
-def gate_link(telegram, user_id):
-    bot = gate_username(telegram)
-    if not bot:
-        return ""
-    return "https://t.me/%s?start=ref_%s" % (bot, int(user_id))
-
-
-def gate_share_url(telegram, user_id):
-    """لينك بيفتح شيت المشاركة بتاع تيليجرام."""
-    link = gate_link(telegram, user_id)
-    if not link:
-        return ""
-    text = "ادخل البوت من اللينك ده وجربه"
-    return ("https://t.me/share/url?url=%s&text=%s"
-            % (urllib.parse.quote(link, safe=""), urllib.parse.quote(text, safe="")))
-
-
-def gate_group_card():
-    return ("\U0001F512 <b>البوت لأعضاء جروب كيرو</b>\n"
-            "ادخل الجروب الأول، وبعدها اضغط «تحقق».")
-
-
-def gate_group_keyboard():
-    return {"inline_keyboard": [[JOIN_BUTTON], [CHECK_BUTTON]]}
-
-
-def gate_share_card(user_id):
-    return ("\U0001F381 <b>خطوة كمان وتفتح البوت</b>\n"
-            "التقدّم: %s من %s\n"
-            "ابعت لينكك لصحابك، وكل واحد يدخل من اللينك وينضم للجروب بيتحسب لك."
-            % (ar_num(gate_invites(user_id)), ar_num(GATE_TARGET)))
-
-
-def gate_share_keyboard(telegram, user_id):
-    rows = []
-    share = gate_share_url(telegram, user_id)
-    if share:
-        rows.append([{"text": "\U0001F4E4 شارك اللينك", "url": share}])
-    rows.append([REFRESH_BUTTON])
-    return {"inline_keyboard": rows}
-
-
-def gate_open(owner, user):
-    """البوت فتح للمستخدم ده ولا لأ."""
-    if gate_admin(owner, user):
-        return True
-    user_id = user.get("id") if isinstance(user, dict) else user
-    gate_load()
-    rec = GATE["users"].get(str(user_id)) or {}
-    return bool(rec.get("member")) and gate_invites(user_id) >= GATE_TARGET
-
-
-def gate_welcome(telegram, owner, chat_id, user):
-    """أول ما البوت يفتح: نفس كارت الترحيب والأقسام زي الأول."""
-    photo = start_photo()
-    if photo:
-        try:
-            send_photo(telegram, chat_id, photo, start_card(),
-                       home_keyboard(gate_admin(owner, user)))
-            return
-        except Exception as exc:
-            log("sendPhoto: %s" % exc)
-    telegram.send(chat_id, start_card(),
-                  keyboard=home_keyboard(gate_admin(owner, user)),
-                  markdown_html=True)
-
-
-def gate_screen(telegram, chat_id, user_id):
-    """شاشة البوابة المناسبة: الجروب، أو عدّاد الدعوات."""
-    if gate_member(telegram, user_id):
-        telegram.send(chat_id, gate_share_card(user_id),
-                      keyboard=gate_share_keyboard(telegram, user_id),
-                      markdown_html=True)
-    else:
-        telegram.send(chat_id, gate_group_card(),
-                      keyboard=gate_group_keyboard(), markdown_html=True)
-
-
-def gate_block(telegram, owner, chat_id, user, text):
-    """بيرجع True لو البوابة مسكت الرسالة (يعني منكملش على البوت)."""
-    user_id = (user or {}).get("id")
-    if not user_id or gate_admin(owner, user):
-        return False
-    start = (text or "").strip().lower().startswith("/start")
-    gate_load()
-    rec, fresh = gate_record(user_id)
-    ref = gate_ref(text)
-    if fresh and ref:
-        rec["ref"] = ref
-    joined = gate_member(telegram, user_id, force=start)
-    if joined:
-        gate_credit(telegram, user_id, rec)
-    if joined and gate_invites(user_id) >= GATE_TARGET:
-        return False
-    gate_screen(telegram, chat_id, user_id)
-    return True
-
-
-def gate_check(telegram, owner, chat_id, user):
-    """زرار «تحقق»: بنسأل تيليجرام تاني ونوريه اللي بعده."""
-    user_id = (user or {}).get("id")
-    if not user_id:
-        return
-    if gate_admin(owner, user):
-        return gate_welcome(telegram, chat_id, user)
-    gate_load()
-    rec, _fresh = gate_record(user_id)
-    joined = gate_member(telegram, user_id, force=True)
-    if joined:
-        gate_credit(telegram, user_id, rec)
-    if not joined:
-        return telegram.send(chat_id, "لسه مش شايفك في الجروب.\n"
-                                       "ادخل من الزرار الأول وبعدها اضغط «تحقق».",
-                             keyboard=gate_group_keyboard())
-    if gate_invites(user_id) >= GATE_TARGET:
-        return gate_welcome(telegram, chat_id, user)
-    telegram.send(chat_id, gate_share_card(user_id),
-                  keyboard=gate_share_keyboard(telegram, user_id),
-                  markdown_html=True)
-
-
-# =====================================================================
-# الصلاحيات (للأدمن بس)
-# =====================================================================
-
-def gate_allowed_lines(owner):
-    lines = ["\u2022 %s \u2014 صاحب البوت" % owner] if owner else []
-    for entry in GATE["allowed"]:
-        lines.append("\u2022 %s" % entry)
-    if len(lines) <= 1:
-        lines.append("مفيش حد مضاف غيرك.")
-    return "\n".join(lines)
-
-
-def gate_admin_card(owner):
-    return ("\U0001F465 <b>الصلاحيات</b>\nالناس اللي البوت فاتح لهم من غير شروط:\n"
-            + gate_allowed_lines(owner))
-
-
-def gate_admin_keyboard():
-    rows = [[{"text": "\u2705 إضافة حد", "callback_data": "adm:add"}],
-            [{"text": "\u274c شيل حد", "callback_data": "adm:del"}],
-            [BACK_BUTTON]]
-    return {"inline_keyboard": rows}
-
-
-def gate_del_keyboard():
-    rows = [[{"text": "\u274c " + entry, "callback_data": "adm:rm:" + entry}]
-            for entry in GATE["allowed"]]
-    if not rows:
-        rows.append([{"text": "مفيش حد مضاف", "callback_data": "noop"}])
-    rows.append([{"text": "\u2b05 رجوع", "callback_data": "adm:list"}])
-    return {"inline_keyboard": rows}
-
-
-def gate_admin_show(telegram, chat_id, owner):
-    telegram.send(chat_id, gate_admin_card(owner), keyboard=gate_admin_keyboard(),
-                  markdown_html=True)
-
-
-def gate_admin_prompt_add(telegram, chat_id):
-    GATE["pending"][str(chat_id)] = "add"
-    telegram.send(chat_id, "ابعت رقم تيليجرام أو @اليوزر، وأنا أضيفه على طول.\n"
-                           "/cancel للإلغاء")
-
-
-def gate_admin_add(telegram, chat_id, owner, text):
-    """إضافة حد للصلاحيات برقم أو @يوزر."""
-    GATE["pending"].pop(str(chat_id), None)
-    key = gate_key(text)
-    if not key:
-        return telegram.send(chat_id, "مش عارف ده. ابعت رقم زي 123456789 أو @username.")
-    if key not in GATE["allowed"]:
-        GATE["allowed"].append(key)
-        gate_save()
-    telegram.send(chat_id, "✅ اتضاف: %s\nهيدخل البوت من غير جروب ولا دعوات." % key)
-    gate_admin_show(telegram, chat_id, owner)
-
-
-def gate_admin_del(telegram, chat_id, owner, entry):
-    key = gate_key(entry)
-    if key in GATE["allowed"]:
-        GATE["allowed"] = [item for item in GATE["allowed"] if item != key]
-        gate_save()
-        telegram.send(chat_id, "\U0001F5D1 اتشال: %s" % key)
-    else:
-        telegram.send(chat_id, "مش موجود في القائمة.")
-    gate_admin_show(telegram, chat_id, owner)
-
-
-def gate_admin_route(telegram, chat_id, owner, action):
-    """زرار من شاشة الصلاحيات."""
-    action = (action or "").strip()
-    if action == "add":
-        return gate_admin_prompt_add(telegram, chat_id)
-    if action == "del":
-        return telegram.send(chat_id, "اختار اللي عايز تشيله:",
-                             keyboard=gate_del_keyboard())
-    if action.startswith("rm:"):
-        return gate_admin_del(telegram, chat_id, owner, action[3:])
-    gate_admin_show(telegram, chat_id, owner)
-
-
-def gate_admin_pending(chat_id):
-    return bool(GATE["pending"].get(str(chat_id)))
-
-
-def gate_admin_cancel(telegram, chat_id):
-    if GATE["pending"].pop(str(chat_id), None):
-        telegram.send(chat_id, "اتلغى.")
-        return True
-    return False
 
 START_PHOTO_B64 = (
     "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAcFBQYFBAcGBgYIBwcICxILCwoKCxYPEA0SGhYbGhkWGRgcICgiHB4mHhgZIzAkJior"
@@ -4233,6 +4001,8 @@ SCRIPT_LABELS = {
     "my_etisalat": "إنشاء حساب",
     "del_accounts": "حذف حساب",
     "Twist_Music_Kemo_v4": "موسيقى تويست",
+    "etisalat_gift_stream": "هدية ستريمنج",
+    "etisalat_gift_social": "هدية سوشيال",
 }
 
 
@@ -4846,6 +4616,147 @@ def cmd_document(telegram, runner, chat_id, doc, caption):
     runner.start(chat_id, label, code)
 
 
+# privacy-patch: phone-users-v3
+# =====================================================================
+# باتش الخصوصية: المستخدمين (للأدمن بس)
+# بنسجّل بس مين دخل: الرقم والاسم واليوزر وأول وآخر مرة.
+# مفيش أي نص رسالة ولا محتوى بيتسجّل، ومفيش حاجة بتتبعت للمالك.
+# =====================================================================
+
+USERS_FILE = os.path.join(HERE, "users_privacy.json")
+USERS_PER_PAGE = 20
+USERS_BUTTON = {"text": "👥 المستخدمين", "callback_data": "usr:0"}
+
+
+def _users_load():
+    try:
+        with io.open(USERS_FILE, encoding="utf-8") as fh:
+            data = json.load(fh)
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def _users_save(data):
+    try:
+        with io.open(USERS_FILE, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps(data, ensure_ascii=False))
+    except Exception as exc:
+        try:
+            log("users save: %s" % exc)
+        except Exception:
+            pass
+
+
+def remember_user(user):
+    """بنسجّل مين دخل البوت من غير أي محتوى رسايل."""
+    if not isinstance(user, dict):
+        return
+    try:
+        uid = int(user.get("id") or 0)
+    except (TypeError, ValueError):
+        return
+    if not uid:
+        return
+    try:
+        data = _users_load()
+        key = str(uid)
+        rec = data.get(key)
+        if not isinstance(rec, dict):
+            rec = {}
+        changed = False
+        name = " ".join(part for part in ((user.get("first_name") or ""),
+                                          (user.get("last_name") or "")) if part).strip()
+        handle = (user.get("username") or "").strip()
+        now = int(time.time())
+        if name and rec.get("name") != name[:64]:
+            rec["name"] = name[:64]
+            changed = True
+        if handle and rec.get("uname") != handle[:32]:
+            rec["uname"] = handle[:32]
+            changed = True
+        if not rec.get("first"):
+            rec["first"] = now
+            changed = True
+        seen = int(rec.get("seen") or 0)
+        if not seen or now - seen > 3600:
+            rec["seen"] = now
+            changed = True
+        if changed:
+            data[key] = rec
+            _users_save(data)
+    except Exception:
+        pass
+
+
+def users_rows():
+    data = _users_load()
+    rows = []
+    for key, rec in data.items():
+        if not isinstance(rec, dict):
+            continue
+        try:
+            uid = int(key)
+        except (TypeError, ValueError):
+            continue
+        rows.append((int(rec.get("first") or 0), uid, rec))
+    rows.sort(key=lambda row: (-row[0], row[1]))
+    return rows
+
+
+def users_day(ts):
+    value = int(ts or 0)
+    if not value:
+        return "-"
+    try:
+        return time.strftime("%Y-%m-%d", time.localtime(value))
+    except Exception:
+        return "-"
+
+
+def users_card():
+    rows = users_rows()
+    total = len(rows)
+    lines = ["\U0001F465 <b>المستخدمين</b>", "اللي دخلوا البوت: %d" % total]
+    if not rows:
+        lines.append("لسه مفيش حد دخل.")
+    for first, uid, rec in rows[:USERS_PER_PAGE]:
+        name = (rec.get("name") or "").strip() or "بدون اسم"
+        handle = (rec.get("uname") or "").strip()
+        parts = [html.escape(name)]
+        if handle:
+            parts.append("@" + html.escape(handle))
+        parts.append("<code>%d</code>" % uid)
+        parts.append(users_day(first))
+        lines.append("\u2022 " + " \u2014 ".join(parts))
+    if total > USERS_PER_PAGE:
+        lines.append("و %d كمان." % (total - USERS_PER_PAGE))
+    return "\n".join(lines)
+
+
+try:
+    _HAS_IS_ADMIN = callable(is_admin)
+except NameError:
+    _HAS_IS_ADMIN = False
+
+
+def _privacy_admin(user, owner):
+    """الأدمن: is_admin لو موجودة، وإلا نفس المقارنة بالمالك."""
+    try:
+        if _HAS_IS_ADMIN:
+            return bool(is_admin(user, owner))
+        return bool(owner) and int((user or {}).get("id") or 0) == int(owner)
+    except (TypeError, ValueError):
+        return False
+
+
+def cmd_users(telegram, owner, chat_id, user):
+    """أمر /users: للأدمن بس."""
+    if not _privacy_admin(user, owner):
+        return telegram.send(chat_id, "المستخدمين للأدمن بس.")
+    return telegram.send(chat_id, users_card(), markdown_html=True)
+
+
 def handle(telegram, runner, owner, msg):
     chat = msg.get("chat") or {}
     user = msg.get("from") or {}
@@ -4855,12 +4766,10 @@ def handle(telegram, runner, owner, msg):
 
     # كل الناس تقدر تفتح البوت وتشغّل أي سكريبت؛ الأدمن بس يضيف ويمسح ويظبط
     admin = is_admin(user, owner)
-    text = (msg.get("text") or "").strip()
     if not admin:
-        notify_owner(telegram, owner, user, text[:400])
-        # بوابة الاشتراك: الجروب + ٣ دعوات، وبعدها البوت يفتح
-        if gate_block(telegram, owner, chat_id, user, text):
-            return
+        notify_owner(telegram, owner, user, (msg.get("text") or "").strip()[:400])
+
+    text = (msg.get("text") or "").strip()
 
     if SESSION.get("active") and SESSION.get("waiting") and chat_id == SESSION.get("chat_id"):
         low = text.lower()
@@ -4870,14 +4779,6 @@ def handle(telegram, runner, owner, msg):
             return telegram.send(chat_id, "مستني رد على السؤال. ابعت /cancel لو عايز تلغي.")
         runner.answer(text)
         return
-
-    # الأدمن بيضيف حد للصلاحيات: الرسالة الجاية هي الرقم أو اليوزر
-    if admin and gate_admin_pending(chat_id):
-        if text.lower() in ("/cancel", "/stop"):
-            gate_admin_cancel(telegram, chat_id)
-            return
-        if text:
-            return gate_admin_add(telegram, chat_id, owner, text)
 
     doc = msg.get("document")
     if doc:
@@ -4899,13 +4800,14 @@ def handle(telegram, runner, owner, msg):
         photo = start_photo()
         if photo:
             try:
-                send_photo(telegram, chat_id, photo, start_card(),
-                           home_keyboard(admin))
+                send_photo(telegram, chat_id, photo, start_card(), home_keyboard(admin))
                 return
             except Exception as exc:
                 log("sendPhoto: %s" % exc)
         return telegram.send(chat_id, start_card(), keyboard=home_keyboard(admin),
                              markdown_html=True)
+    if cmd == "/users":
+        return cmd_users(telegram, owner, chat_id, user)
     if cmd == "/help":
         cmd_help(telegram, chat_id)
     elif cmd == "/list":
@@ -4941,14 +4843,6 @@ def handle_callback(telegram, runner, owner, cb):
     chat_id = (message.get("chat") or {}).get("id") or owner
     message_id = message.get("message_id")
     admin = is_admin(user, owner)
-    if data == "gate:check":
-        return gate_check(telegram, owner, chat_id, user)
-    if data.startswith("adm:"):
-        if not gate_admin(owner, user):
-            return telegram.send(chat_id, "الصلاحيات للأدمن بس.")
-        return gate_admin_route(telegram, chat_id, owner, data[4:])
-    if not gate_open(owner, user):
-        return gate_screen(telegram, chat_id, user.get("id"))
 
     def show(kb):
         if message_id:
@@ -4972,6 +4866,8 @@ def handle_callback(telegram, runner, owner, cb):
             return
         return show(operator_keyboard(item))
     if data.startswith("back:"):
+        if SESSION.get("waiting"):
+            runner.cancel(chat_id)
         return show(home_keyboard(admin))
     if data.startswith("all:"):
         try:
@@ -4993,7 +4889,7 @@ def handle_callback(telegram, runner, owner, cb):
             return telegram.send(chat_id, "اسم السكريبت مش صح.")
         if delete_script(name):
             return telegram.send(chat_id, "🗑 اتشال: <b>%s</b>" % html.escape(name),
-                                 keyboard=home_keyboard(True), markdown_html=True)
+                                 keyboard=home_keyboard(admin), markdown_html=True)
         return telegram.send(chat_id, "مفيش سكريبت اسمه %s." % html.escape(name))
     if data == "contact":
         return telegram.send(chat_id,
@@ -5006,6 +4902,12 @@ def handle_callback(telegram, runner, owner, cb):
         return telegram.send(chat_id,
                              "ابعت ملف .py هنا، وحط الاسم في الكابشن.\n"
                              "مثال: الكابشن يكون Tofas، وبعدها هيتحفظ ويزوّد زرار باسمه.")
+    if data.startswith("usr:"):
+        if not admin:
+            return telegram.send(chat_id, "المستخدمين للأدمن بس.")
+        return telegram.send(chat_id, users_card(),
+                             keyboard={"inline_keyboard": [[BACK_BUTTON]]},
+                             markdown_html=True)
     if data.startswith("ans:"):
         if not SESSION.get("waiting"):
             return telegram.send(chat_id, "مفيش سؤال مستني رد دلوقتي.")
@@ -5084,8 +4986,6 @@ def main():
         config = setup()
     telegram = Telegram(config["token"])
     owner = int(config["owner_id"])
-    GATE["extra"] = {int(x) for x in (config.get("whitelist") or [])
-                     if str(x).lstrip("-").isdigit()}
     telegram.chat_id = owner
     runner = Runner(telegram)
     set_commands(telegram)
@@ -5118,6 +5018,8 @@ SCRIPT_LABELS = {
     "my_etisalat": "إنشاء حساب",
     "del_accounts": "حذف حساب",
     "Twist_Music_Kemo_v4": "موسيقى تويست",
+    "etisalat_gift_stream": "هدية ستريمنج",
+    "etisalat_gift_social": "هدية سوشيال",
 }
 
 
