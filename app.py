@@ -3494,6 +3494,10 @@ def cmd_document(chat_id, doc, caption):
         return send(chat_id, "الملف كبير أوي.")
     name = clean_name(caption)
     raw = download(doc["file_id"])
+    if raw[:5] == b"%PDF-" or (doc.get("mime_type") or "") == "application/pdf":
+        return send_with_scripts(
+            chat_id, "ده ملف PDF مش سكريبت. عايز تلخصه؟ افتح قسم الطالب ← "
+                      "\U0001F4DA تلخيص محاضرات.")
     try:
         code = raw.decode("utf-8")
     except UnicodeDecodeError:
@@ -4238,8 +4242,39 @@ def _unescape_pdf(text):
     return re.sub(r"\\([0-7]{1,3})", lambda m: chr(int(m.group(1), 8)), text)
 
 
+def pdf_reader_text(data, max_pages=60):
+    """نص الـ PDF عبر pypdf. بيرجع "" لو مش متاح أو الملف مش مقروء."""
+    try:
+        import io as _io
+        from pypdf import PdfReader
+    except Exception as error:  # noqa: BLE001 - المكتبة مش متثبتة
+        print("[pdf] pypdf مش متاح: %s" % error, flush=True)
+        return ""
+    try:
+        reader = PdfReader(_io.BytesIO(data))
+        if getattr(reader, "is_encrypted", False):
+            try:
+                reader.decrypt("")
+            except Exception:  # noqa: BLE001
+                pass
+        pages = []
+        for page in list(reader.pages)[:max_pages]:
+            try:
+                pages.append(page.extract_text() or "")
+            except Exception:  # noqa: BLE001 - صفحة تالفة، نكمل غيرها
+                continue
+        text = "\n".join(pages)
+    except Exception as error:  # noqa: BLE001 - ملف مش PDF أصلاً
+        print("[pdf] قراية pypdf: %s" % error, flush=True)
+        return ""
+    text = text.replace("\x00", " ")
+    text = re.sub(r"[ \t]{2,}", " ", text)
+    text = re.sub(r"\n{3,}", "\n\n", text)
+    return text.strip()
+
+
 def extract_pdf_text(data):
-    """نص الـ PDF النصي (مش الاسكان) بنفس منطق النسخة الأصلية."""
+    """احتياطي قديم: نص الـ PDF النصي بنفس منطق النسخة الأصلية."""
     out = []
     position = 0
     while True:
@@ -5052,22 +5087,42 @@ import re
 
 
 
-def pdf_summary(tg, chat_id, document):
+def pdf_retry_state(user_id):
+    """نرجّع حالة «تلخيص محاضرات» عشان يبعت الملف تاني من غير ما يبدأ من الأول."""
+    if user_id:
+        try:
+            MIDO_STORE.set("state:%s" % user_id, "pdf_summary", 600)
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def pdf_summary(tg, chat_id, document, user_id=None):
     try:
         name = document.get("file_name") or "file.pdf"
-        mime = document.get("mime_type") or ""
-        if mime and mime != "application/pdf":
+        mime = (document.get("mime_type") or "").lower()
+        looks_pdf = mime == "application/pdf" or name.lower().endswith(".pdf")
+        # تلجرام بيبعت كتير من الـ PDF بنوع application/octet-stream، فبنقبل النوع
+        # الغامض ونأكد من أول بايتات الملف نفسها (%PDF-).
+        vague = (not mime) or "octet-stream" in mime or mime == "binary/octet-stream"
+        if not looks_pdf and not vague:
             tg.send(chat_id, "ده مش ملف PDF، ابعت ملف PDF 🙏", kb=back_kb())
+            pdf_retry_state(user_id)
             return
         if (document.get("file_size") or 0) > 10000000:
             tg.send(chat_id, "الملف كبير أوي (الحد 10 ميجا) 🙏", kb=back_kb())
+            pdf_retry_state(user_id)
             return
         tg.send(chat_id, "📚 بقرا الملف... ثانية واحدة")
         data = tg.get_file_bytes(document["file_id"])
-        text = extract_pdf_text(data)
+        if not looks_pdf and data[:5] != b"%PDF-":
+            tg.send(chat_id, "ده مش ملف PDF، ابعت ملف PDF 🙏", kb=back_kb())
+            pdf_retry_state(user_id)
+            return
+        text = pdf_reader_text(data)
         if len(text) < 100:
             tg.send(chat_id, "مقدرتش أطلع نص كفاية من الملف ده. غالبًا سكان (صور مش نص) "
                              "أو بصيغة مش مدعومة. جرب ملف PDF نصي 🙏", kb=back_kb())
+            pdf_retry_state(user_id)
             return
         tg.typing(chat_id)
         reply = ask(text[:30000], SUMMARY_PROMPT)
@@ -6016,7 +6071,7 @@ def mido_file(msg, chat_id, user_id):
         if not msg.get("document"):
             return False
         MIDO_STORE.delete("state:%s" % user_id)
-        pdf_summary(tg, chat_id, msg["document"])
+        pdf_summary(tg, chat_id, msg["document"], user_id)
         return True
     if state == "transcribe":
         source = (msg.get("voice") or msg.get("audio") or msg.get("video_note")
