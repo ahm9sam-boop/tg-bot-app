@@ -195,6 +195,42 @@ class _Session(object):
     def delete(self, url, **kw):
         return self._call("DELETE", url, **kw)
 
+    def head(self, url, **kw):
+        return self._call("HEAD", url, **kw)
+
+    def patch(self, url, **kw):
+        return self._call("PATCH", url, **kw)
+
+    def options(self, url, **kw):
+        return self._call("OPTIONS", url, **kw)
+
+    def request(self, method, url, **kw):
+        """زي requests.Session.request: بيوزّع على الفعل الصح بنفس الوسائط."""
+        return self._call(str(method or "GET").upper(), url, **kw)
+
+    def prepare_request(self, request):
+        """بنجهّز طلب للـ send: نفس الفعل واللينك والهيدرز والجسم."""
+        headers = dict(getattr(request, "headers", None) or {})
+        cookies = getattr(request, "cookies", None)
+        if cookies:
+            headers.setdefault("Cookie", "; ".join(
+                "%s=%s" % (name, value) for name, value in dict(cookies).items()))
+        return _Prepared(getattr(request, "method", None) or "GET",
+                         getattr(request, "url", "") or "", headers,
+                         getattr(request, "data", None))
+
+    def send(self, prepared, **kw):
+        """بيبعت طلب مجهّز من prepare_request (أو أي حاجة بنفس الشكل)."""
+        params = {"headers": dict(getattr(prepared, "headers", None) or {})}
+        body = getattr(prepared, "body", None)
+        if body is not None:
+            params["data"] = body
+        for name in ("timeout", "allow_redirects"):
+            if name in kw:
+                params[name] = kw[name]
+        return self._call(getattr(prepared, "method", None) or "GET",
+                          getattr(prepared, "url", "") or "", **params)
+
     def mount(self, prefix, adapter):
         """بديل requests: مفيش connection pooling هنا، فبنحفظه وخلاص."""
         self.adapters[str(prefix)] = adapter
@@ -204,6 +240,37 @@ class _Session(object):
 
     def close(self):
         pass
+
+
+class _Prepared(object):
+    """بديل requests.PreparedRequest: بيحفظ الطلب جاهز للإرسال."""
+
+    def __init__(self, method="GET", url="", headers=None, body=None):
+        self.method = str(method or "GET").upper()
+        self.url = url or ""
+        self.headers = _Headers(headers or {})
+        self.body = body
+
+    def __repr__(self):
+        return "<Prepared %s %s>" % (self.method, self.url)
+
+
+class _Request(object):
+    """بديل requests.Request: بنجهّزه وبعدها بنبعته بـ prepare_request/send."""
+
+    def __init__(self, method="GET", url="", headers=None, data=None,
+                 params=None, **kw):
+        self.method = str(method or "GET").upper()
+        self.url = url or ""
+        self.headers = dict(headers or {})
+        self.data = data
+        payload = kw.pop("json", None)
+        if payload is not None:
+            self.data = json.dumps(payload)
+            self.headers.setdefault("Content-Type", "application/json")
+        if params:
+            joiner = "&" if "?" in self.url else "?"
+            self.url = self.url + joiner + urllib.parse.urlencode(params)
 
 
 class _Requests(object):
@@ -219,6 +286,18 @@ class _Requests(object):
     @staticmethod
     def post(url, **kw):
         return _Session().post(url, **kw)
+
+    @staticmethod
+    def head(url, **kw):
+        return _Session().head(url, **kw)
+
+    @staticmethod
+    def patch(url, **kw):
+        return _Session().patch(url, **kw)
+
+    @staticmethod
+    def options(url, **kw):
+        return _Session().options(url, **kw)
 
 
 def _strip_markup(value):
@@ -500,7 +579,10 @@ def _requests_stand_in():
         "request": _requests_request,
         "get": _Requests.get, "post": _Requests.post,
         "put": lambda url, **kw: _Session().put(url, **kw),
-        "delete": lambda url, **kw: _Session().delete(url, **kw)})
+        "delete": lambda url, **kw: _Session().delete(url, **kw),
+        "head": lambda url, **kw: _Session().head(url, **kw),
+        "patch": lambda url, **kw: _Session().patch(url, **kw),
+        "options": lambda url, **kw: _Session().options(url, **kw)})
     return _stand_in_module("requests", {
         "Session": _Session, "session": _Session, "Response": _Resp,
         "RequestException": _RequestException, "Timeout": _Timeout,
@@ -510,6 +592,10 @@ def _requests_stand_in():
         "get": _Requests.get, "post": _Requests.post,
         "put": lambda url, **kw: _Session().put(url, **kw),
         "delete": lambda url, **kw: _Session().delete(url, **kw),
+        "head": lambda url, **kw: _Session().head(url, **kw),
+        "patch": lambda url, **kw: _Session().patch(url, **kw),
+        "options": lambda url, **kw: _Session().options(url, **kw),
+        "Request": _Request, "PreparedRequest": _Prepared,
         "request": _requests_request,
         "__version__": "2.31.0+phone-bot-standin"}, package=True)
 
