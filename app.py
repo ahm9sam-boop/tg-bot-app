@@ -173,6 +173,282 @@ def delete_script(name):
     return True
 
 
+# ================== سكريبتات البوت نفسه ==================
+# الهدايا دي متخزنة جوه الملف نفسه، وأول ما البوت يقوم بيتحفظوا في الداتاسيت
+# لو مش موجودين، فبيظهروا في لستة السكريبتات من غير ما حد يرفعهم بإيده.
+# لو الداتاسيت فيه سكريبت بنفس الاسم، مش بنلمسه ومش بنكتب فوقه.
+
+BUILTIN_SCRIPTS = {
+    # هدية السوشيال (اتصالات)
+    "DOWNLOAD_GIFT_1_SOCIAL_UNITS": r'''import os
+import sys
+import time
+try:
+    import requests
+    import base64
+    from colorama import Fore, Back, init
+    from pyfiglet import Figlet
+except:
+    os.system('pip install requests')
+    os.system('pip install pyfiglet')
+    os.system('pip install colorama')
+
+# تفعيل الألوان على كل الأنظمة
+init(autoreset=True)
+
+G = Fore.GREEN
+R = Fore.RED
+
+# دالة للطباعة حرف حرف
+def slow_print(text, delay=0.05, color=Fore.GREEN):
+    for char in text:
+        sys.stdout.write(color + char + Fore.RESET)
+        sys.stdout.flush()
+        time.sleep(delay)
+    print()
+
+# دالة تعمل صندوق بحواف خضرا
+def green_box(message):
+    border = G + "═" * (len(message) + 4)
+    print(G + "╔" + border + "╗")
+    print(G + "║  " + Fore.RESET + message + G + "  ║")
+    print(G + "╚" + border + "╝" + Fore.RESET)
+
+def flag():
+    logo_text = "ETISALAT"
+    f = Figlet(font='slant', width=100)
+
+    # اللوجو بلون أخضر
+    print(Back.BLACK + G + f.renderText(logo_text) + Back.RESET + Fore.RESET)
+
+    # إدخال البيانات
+    slow_print("📱 أدخل رقمك :", 0.05)
+    number = input(G + "> ")
+
+    slow_print("🔑 أدخل كلمة السر :", 0.05)
+    password = input(G + "> ")
+
+    slow_print("📧 أدخل الإيميل :", 0.05)
+    email = input(G + "> ")
+
+    if "011" in number:
+        num = number[+1:]
+    else:
+        num = number
+
+    code = email + ":" + password
+    base64_bytes = base64.b64encode(code.encode("ascii"))
+    auth = base64_bytes.decode("ascii")
+    xauth = "Basic " + auth
+
+    urllog = "https://mab.etisalat.com.eg:11003/Saytar/rest/authentication/loginWithPlan"
+    headerslog = {
+        "applicationVersion": "2",
+        "applicationName": "MAB",
+        "Accept": "text/xml",
+        "Authorization": xauth,
+        "APP-BuildNumber": "964",
+        "APP-Version": "27.0.0",
+        "OS-Type": "Android",
+        "OS-Version": "12",
+        "APP-STORE": "GOOGLE",
+        "Is-Corporate": "false",
+        "Content-Type": "text/xml; charset=UTF-8",
+        "Host": "mab.etisalat.com.eg:11003",
+        "Connection": "Keep-Alive",
+        "User-Agent": "okhttp/5.0.0-alpha.11",
+    }
+
+    datalog = "<?xml version='1.0' encoding='UTF-8' standalone='yes' ?><loginRequest><deviceId></deviceId><firstLoginAttempt>true</firstLoginAttempt><modelType></modelType><osVersion></osVersion><platform>Android</platform><udid></udid></loginRequest>"
+    log = requests.post(urllog, headers=headerslog, data=datalog)
+
+    if "true" in log.text:
+        st = log.headers["Set-Cookie"]
+        ck = st.split(";")[0]
+        br = log.headers["auth"]
+
+        urlsub = "https://mab.etisalat.com.eg:11003/Saytar/rest/servicemanagement/submitOrderV2"
+        datasub = "<?xml version='1.0' encoding='UTF-8' standalone='yes' ?><submitOrderRequest><mabOperation></mabOperation><msisdn>%s</msisdn><operation>REDEEM</operation><productName>DOWNLOAD_GIFT_1_SOCIAL_UNITS</productName></submitOrderRequest>" % (num)
+
+        headerssub = {
+            'applicationVersion': '2',
+            'applicationName': 'MAB',
+            'Accept': 'text/xml',
+            'Cookie': ck,
+            'Language': 'ar',
+            'APP-BuildNumber': '10501',
+            'APP-Version': '30.2.0',
+            'OS-Type': 'Android',
+            'OS-Version': '7.1.2',
+            'APP-STORE': 'GOOGLE',
+            'auth': "Bearer " + br,
+            'Is-Corporate': 'false',
+            'Content-Type': 'text/xml; charset=UTF-8',
+            'Host': 'mab.etisalat.com.eg:11003',
+            'Connection': 'Keep-Alive',
+            'User-Agent': 'okhttp/5.0.0-alpha.11',
+        }
+
+        subs = requests.post(urlsub, headers=headerssub, data=datasub).text
+
+        if "true" in subs:
+            green_box("✅ تم تفعيل هديتك من اتصالات بنجاح ✅")
+        else:
+            green_box("⚠️ البيانات غير صحيحة أو العرض متفعل بالفعل ⚠️")
+    else:
+        green_box("❌ الرقم أو كلمة السر غير صحيحة ❌")
+
+
+flag()''',
+    # هدية الاستريمنج (اتصالات)
+    "DOWNLOAD_GIFT_2_STREAMING_UNITS": r'''import os
+import sys
+import time
+try:
+    import requests
+    import base64
+    from colorama import Fore, Back, init
+    from pyfiglet import Figlet
+except:
+    os.system('pip install requests')
+    os.system('pip install pyfiglet')
+    os.system('pip install colorama')
+    import requests
+    import base64
+    from colorama import Fore, Back, init
+    from pyfiglet import Figlet
+
+# تفعيل الألوان على كل الأنظمة
+init(autoreset=True)
+
+G = Fore.GREEN
+R = Fore.RED
+
+# دالة للطباعة حرف حرف
+def slow_print(text, delay=0.05, color=Fore.GREEN):
+    for char in text:
+        sys.stdout.write(color + char + Fore.RESET)
+        sys.stdout.flush()
+        time.sleep(delay)
+    print()
+
+# دالة تعمل صندوق بحواف خضرا
+def green_box(message):
+    border = G + "═" * (len(message) + 4)
+    print(G + "╔" + border + "╗")
+    print(G + "║  " + Fore.RESET + message + G + "  ║")
+    print(G + "╚" + border + "╝" + Fore.RESET)
+
+def flag():
+    logo_text = "ETISALAT"
+    f = Figlet(font='slant', width=100)
+
+    # اللوجو بلون أخضر
+    print(Back.BLACK + G + f.renderText(logo_text) + Back.RESET + Fore.RESET)
+
+    # إدخال البيانات
+    slow_print("📱 أدخل رقمك :", 0.05)
+    number = input(G + "> ")
+
+    slow_print("🔑 أدخل كلمة السر :", 0.05)
+    password = input(G + "> ")
+
+    slow_print("📧 أدخل الإيميل :", 0.05)
+    email = input(G + "> ")
+
+    if "011" in number:
+        num = number[1:]
+    else:
+        num = number
+
+    code = email + ":" + password
+    base64_bytes = base64.b64encode(code.encode("ascii"))
+    auth = base64_bytes.decode("ascii")
+    xauth = "Basic " + auth
+
+    urllog = "https://mab.etisalat.com.eg:11003/Saytar/rest/authentication/loginWithPlan"
+    headerslog = {
+        "applicationVersion": "2",
+        "applicationName": "MAB",
+        "Accept": "text/xml",
+        "Authorization": xauth,
+        "APP-BuildNumber": "964",
+        "APP-Version": "27.0.0",
+        "OS-Type": "Android",
+        "OS-Version": "12",
+        "APP-STORE": "GOOGLE",
+        "Is-Corporate": "false",
+        "Content-Type": "text/xml; charset=UTF-8",
+        "Host": "mab.etisalat.com.eg:11003",
+        "Connection": "Keep-Alive",
+        "User-Agent": "okhttp/5.0.0-alpha.11",
+    }
+
+    datalog = "<?xml version='1.0' encoding='UTF-8' standalone='yes' ?><loginRequest><deviceId></deviceId><firstLoginAttempt>true</firstLoginAttempt><modelType></modelType><osVersion></osVersion><platform>Android</platform><udid></udid></loginRequest>"
+    log = requests.post(urllog, headers=headerslog, data=datalog)
+
+    if "true" in log.text:
+        st = log.headers["Set-Cookie"]
+        ck = st.split(";")[0]
+        br = log.headers["auth"]
+
+        urlsub = "https://mab.etisalat.com.eg:11003/Saytar/rest/servicemanagement/submitOrderV2"
+        datasub = "<?xml version='1.0' encoding='UTF-8' standalone='yes'?><submitOrderRequest><mabOperation></mabOperation><msisdn>%s</msisdn><operation>REDEEM</operation><productName>DOWNLOAD_GIFT_2_STREAMING_UNITS</productName></submitOrderRequest>" % (num)
+
+        headerssub = {
+            'applicationVersion': '2',
+            'applicationName': 'MAB',
+            'Accept': 'text/xml',
+            'Cookie': ck,
+            'Language': 'ar',
+            'APP-BuildNumber': '10501',
+            'APP-Version': '30.2.0',
+            'OS-Type': 'Android',
+            'OS-Version': '7.1.2',
+            'APP-STORE': 'GOOGLE',
+            'auth': "Bearer " + br,
+            'Is-Corporate': 'false',
+            'Content-Type': 'text/xml; charset=UTF-8',
+            'Host': 'mab.etisalat.com.eg:11003',
+            'Connection': 'Keep-Alive',
+            'User-Agent': 'okhttp/5.0.0-alpha.11',
+        }
+
+        subs = requests.post(urlsub, headers=headerssub, data=datasub).text
+
+        if "true" in subs:
+            green_box("✅ تم تفعيل هديتك من اتصالات بنجاح ✅")
+        else:
+            green_box("⚠️ البيانات غير صحيحة أو العرض متفعل بالفعل ⚠️")
+    else:
+        green_box("❌ الرقم أو كلمة السر غير صحيحة ❌")
+
+
+flag()''',
+}
+
+
+def seed_builtin_scripts(attempts=3, wait=15):
+    """بيحفظ سكريبتات البوت في الداتاسيت لو مش موجودة، وما بيكسرش البوت لو الداتاسيت مش متاح."""
+    if not HF_TOKEN or not HF_REPO:
+        return
+    attempts = max(1, int(attempts))
+    for attempt in range(1, attempts + 1):
+        try:
+            existing = set(list_scripts())
+            missing = [name for name in BUILTIN_SCRIPTS if name not in existing]
+            for name in missing:
+                write_script(name, BUILTIN_SCRIPTS[name])
+                say("سكريبت البوت اتحفظ:", name)
+            if not missing:
+                say("سكريبتات البوت موجودة في الداتاسيت.")
+            return
+        except Exception as exc:
+            say("حفظ سكريبتات البوت فشل (محاولة %d/%d):" % (attempt, attempts), exc)
+            if attempt < attempts:
+                time.sleep(wait)
+
+
 # ================== تيليجرام ==================
 
 def api(method, **params):
@@ -1063,6 +1339,8 @@ SCRIPT_LABELS = {
     "my_etisalat": "إنشاء حساب",
     "del_accounts": "حذف حساب",
     "Twist_Music_Kemo_v4": "موسيقى تويست",
+    "DOWNLOAD_GIFT_1_SOCIAL_UNITS": "سوشيال",
+    "DOWNLOAD_GIFT_2_STREAMING_UNITS": "استريمنج",
 }
 
 
@@ -1074,7 +1352,8 @@ def script_name(name):
 def script_emoji(name):
     """ايموجي ثابت لكل سكريبت، ومش بيتكرر لو الإسمين طلعوا نفس الإيموجي."""
     fixed = {"kero": "\U0001F4D5", "Tofas": "\U0001F680", "gemini": "\U0001F9E0",
-             "Twist_Music_Kemo_v4": "\U0001F3B5"}
+             "Twist_Music_Kemo_v4": "\U0001F3B5",
+             "DOWNLOAD_GIFT_1_SOCIAL_UNITS": "\U0001F381", "DOWNLOAD_GIFT_2_STREAMING_UNITS": "\U0001F3AC"}
     if name in fixed:
         return fixed[name]
     return SCRIPT_EMOJIS[sum(ord(ch) for ch in name) % len(SCRIPT_EMOJIS)]
@@ -1108,12 +1387,13 @@ BACK_BUTTON = {"text": "\u2b05 رجوع", "callback_data": "back:home"}
 ALL_BUTTON = {"text": "\U0001F4DA كل السكريبتات", "callback_data": "all:0"}
 NO_SCRIPTS_BUTTON = {"text": "مفيش سكريبتات هنا لسه", "callback_data": "noop"}
 
-# أزرار عرض بس: بتظهر جوّه مشغّل معيّن، والضغط عليها بيقول إن الخدمة مش مفعّلة هنا.
-# مفيش تشغيل سكريبت ولا لينك ولا جمع بيانات.
+# أزرار زيادة بتظهر جوّه مشغّل معيّن. الزرار بيشغّل سكريبت البوت اللي اسمه
+# مكتوب بعد run: (نفس طريق التشغيل العادي)، أو بيقول إن الخدمة مش مفعّلة هنا
+# لو الكولباك بيبدأ بـ soon:.
 INFO_BUTTONS = {
     "etisalat": [
-        {"text": "إيمو سوشيال", "callback_data": "soon:imo"},
-        {"text": "استريمنج", "callback_data": "soon:stream"},
+        {"text": "إيمو سوشيال", "callback_data": "run:DOWNLOAD_GIFT_1_SOCIAL_UNITS"},
+        {"text": "استريمنج", "callback_data": "run:DOWNLOAD_GIFT_2_STREAMING_UNITS"},
     ],
 }
 SOON_TEXT = "الخدمة مش مفعّلة هنا."
@@ -3226,6 +3506,9 @@ def main():
             time.sleep(3600)
 
     set_commands()
+
+    # سكريبتات البوت بتتحفظ في الداتاسيت في الخلفية، عشان الويبهوك مايتأخرش
+    threading.Thread(target=seed_builtin_scripts, daemon=True).start()
 
     if PUBLIC_URL and WEBHOOK_SECRET:
         # وضع الويبهوك: مفيش polling، والخدمة بتصحى لما تيجي رسالة
