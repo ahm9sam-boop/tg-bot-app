@@ -7,6 +7,8 @@ websocket-client==1.9.2
 beautifulsoup4
 lxml
 colorama
+# pyfiglet بيرسم لوجو سكريبتات الهدية، ولازم يكون متثبت قبل التشغيل
+pyfiglet>=1.0,<2
 rich>=13,<15
 python-dotenv
 fake-useragent
