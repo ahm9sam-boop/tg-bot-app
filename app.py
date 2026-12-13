@@ -62,7 +62,7 @@ except Exception:      # لو السيرفر مفيهوش بيانات توقي�
     CAIRO_TZ = datetime.timezone(datetime.timedelta(hours=2))
 
 # بصمة النسخة: بتظهر على /version عشان نتأكد إن النشر وصل
-VERSION = "etisalat-info-1"
+VERSION = "clean-ui-2"
 
 TIMEOUT = 60          # أقصى مدة لتشغيل السكريبت (ثانية)
 MAX_OUTPUT = 3000     # أقصى عدد حروف ترجع من كل سكريبت
@@ -1291,30 +1291,35 @@ def last_question_line():
 
 
 def start_card():
-    """كارت /start: عنوان، سطر واحد، لستة السكريبتات، وبعدها الأزرار."""
-    return ("🤖 <b>بوت سكريبتاتي</b>\n"
-            "بشغّل سكريبتات بايثون اللي تبعتهم، وبوريك النتيجة هنا.\n\n"
-            "ومعاه كمان: \U0001F916\u00a0مساعد ذكي، \U0001F393\u00a0قسم الطالب، "
-            "\U0001F9F0\u00a0خدمات أخرى، \U0001F54C\u00a0إسلاميات.\n\n"
-            "اختار قسم من الأزرار اللي تحت \U0001F447")
+    """كارت /start: سطرين بس، والباقي أزرار — مفيش لستة في النص."""
+    return ("\U0001F916 <b>بوت سكريبتاتي</b>\n"
+            "بشغّل السكريبتات وبوريك النتيجة هنا. اختار من الأزرار \U0001F447")
 
 
-def result_card(name, code, secs, body):
-    """كارت النتيجة: ✅/❌، الاسم، المدة، والمخرجات في بلوك مونوسبيس."""
+def result_card(name, code, secs, body=None):
+    """كارت النتيجة: سطر واحد، وتحته بس اللي ماوصلش الشات (ومقصوص).
+
+    المخرجات العادية بتبان في الشات وقت التشغيل، فمفيش تكرار.
+    والفشل بيبقى سطر واحد فيه سبب الخطأ، مش تریسباك.
+    """
     ok = code == 0
-    head = "%s <b>%s</b> — %sث" % ("✅" if ok else "❌", html.escape(name), secs)
+    head = "%s <b>%s</b> · %sث" % ("\u2705" if ok else "\u274c",
+                                   html.escape(script_name(name)), secs)
     if code == "timeout":
-        head += "\n⏱ وقف بعد %d ثانية" % TIMEOUT
+        head += " · \u23f1 وقف بعد %dث" % TIMEOUT
     elif code == "input_timeout":
         asked = last_question_line()
-        head += "\n⏱ مفيش رد على السؤال" + (": %s" % html.escape(asked) if asked else "")
+        head += " · \u23f1 مفيش رد" + (": %s" % html.escape(asked) if asked else "")
     elif code == "cancelled":
-        head += "\n🛑 اتلغى"
+        head += " · \U0001F6D1 اتلغى"
     elif not ok:
-        head += "\nكود %s" % html.escape(str(code))
-    if body:
-        return head + "\n<pre>" + html.escape(strip_ansi(body[:3200])) + "</pre>"
-    return head + "\n<i>مفيش مخرجات</i>"
+        reason = failure_reason(code)
+        if reason:
+            head += " · " + html.escape(reason)
+    rest = leftover_output()
+    if rest:
+        head += "\n<pre>" + html.escape(rest) + "</pre>"
+    return head
 
 
 def result_keyboard(name):
@@ -1446,12 +1451,11 @@ def two_per_row(buttons):
 
 
 def home_keyboard(admin=False):
-    """قائمة الأقسام: الأقسام، كل السكريبتات، تواصل، إضافة، ورجوع للترحيب."""
-    rows = [[{"text": section["label"], "callback_data": "sec:" + section["key"]}]
-            for section in MENU]
+    """قائمة الأقسام في شبكة نضيفة: الأقسام اتنين في الصف."""
+    rows = two_per_row([{"text": section["label"], "callback_data": "sec:" + section["key"]}
+                        for section in MENU])
     rows.append([ALL_BUTTON])
-    rows.append([CONTACT_BUTTON])
-    rows.append([ADD_BUTTON])
+    rows.append([CONTACT_BUTTON, ADD_BUTTON])
     if admin:
         rows.append([ADMIN_BUTTON])
     return {"inline_keyboard": rows}
@@ -2163,7 +2167,23 @@ def pay_admin_mark(chat_id, text):
     gate_admin_show(chat_id)
 
 
+# ================== قوائم الاختيارات كأزرار ==================
+# لما السكريبت يطبع لستة اختيارات، بتتحوّل لأزرار تحت سطر واحد قصير،
+# ومش بنبعت اللستة المرقّمة نفسها في الشات.
 
+OPTION_MAX = 12           # أقصى عدد اختيارات في القائمة الواحدة
+OPTION_LINE_MAX = 60      # أقصى طول لسطر الاختيار
+OPTION_LABEL_MAX = 40     # أقصى طول لنص الزرار
+OPTION_TWO_PER_ROW = 16   # لو نص الزرار قصير، بنحط اتنين في الصف
+BOX_CHARS = "│┃║╭╮╰╯┌┐└┘├┤┬┴┼╔╗╚╝╠╣╦╩╬─═"
+BOX_ONLY_RE = re.compile(r"^[\s" + re.escape(BOX_CHARS) + r"|_\-=]+$")
+BOX_WRAP_RE = re.compile(r"^[\s│┃║|]+(.+?)[\s│┃║|]+$")
+OPTION_NUMBER_RE = re.compile(r"^\[?\s*(\d{1,2})\s*[\)\].:\-]\s*(.+)$")
+CHOICE_WORDS_RE = re.compile(r"(select|choose|choice|option|اختر|اختيار|اختار)", re.I)
+SELECT_LINE_RE = re.compile(
+    r"^\s*(select|choose|choice|option|prompt)\b[\s:\[\]\(\)0-9/|,.\-]{0,24}$"
+    r"|^\s*(اختر|اختار|اختيار|القائمة)\s*[:：?؟]?\s*$", re.I)
+CONTINUE_RE = re.compile(r"(اضغط|دوس|press)\s*(على)?\s*(enter|إدخال|انتر)", re.I)
 NUMBER_RE = re.compile(r"\[\s*(\d{1,2})\s*\]|^\s*(\d{1,2})[.)\-]\s", re.M)
 
 
@@ -2177,8 +2197,110 @@ def numbered_options(prompt):
     return sorted(found) if len(found) >= 2 else []
 
 
+def _option_line(raw):
+    """سطر الاختيار من غير ألوان وإطار صندوق."""
+    line = strip_ansi(raw or "")
+    return line.strip().strip(BOX_CHARS).strip()
+
+
+def _is_border(raw):
+    """سطر رسم صندوق بس، مفيش كلام فيه."""
+    line = strip_ansi(raw or "").strip()
+    return bool(line) and bool(BOX_ONLY_RE.match(line))
+
+
+def _block_options(block, allow_plain):
+    """(اختيارات البلوك، سطور القائمة) أو ([], []) لو مش قائمة اختيارات."""
+    lines = []
+    for raw in (block or "").splitlines():
+        if _is_border(raw):
+            continue
+        line = _option_line(raw)
+        if line:
+            lines.append(line)
+    # سطر «Select:» أو «اختار:» في الآخر علامة على قائمة، مش اختيار
+    while len(lines) > 2 and not OPTION_NUMBER_RE.match(lines[-1]):
+        if SELECT_LINE_RE.match(lines[-1]) or lines[-1].endswith((":", "؟", "?")):
+            lines = lines[:-1]
+        else:
+            break
+    if len(lines) < 2 or len(lines) > OPTION_MAX:
+        return [], []
+    if any(len(line) > OPTION_LINE_MAX or "://" in line for line in lines):
+        return [], []
+    matches = [OPTION_NUMBER_RE.match(line) for line in lines]
+    numbered = [match for match in matches if match]
+    if len(numbered) >= 2:
+        # الترقيم لازم يبدأ من أول سطر، أو بعد سطر/سطرين عنوان
+        first = matches.index(numbered[0])
+        run_end = first
+        while run_end < len(matches) and matches[run_end]:
+            run_end += 1
+        tail = lines[run_end:]
+        if first <= 2 and (not tail or all(line.endswith((":", "?", "؟"))
+                                           for line in tail)):
+            options = [(match.group(2).strip(), match.group(1))
+                       for match in matches[first:run_end]]
+            options = [(label, answer) for label, answer in options if label and answer]
+            if len(options) >= 2:
+                return options, lines[first:run_end]
+        return [], []
+    if not allow_plain:
+        return [], []
+    if len(lines) > 2 and CHOICE_WORDS_RE.search(lines[0]):
+        lines = lines[1:]                      # سطر عنوان مش اختيار
+    if len(lines) < 2:
+        return [], []
+    if any(line.endswith((":", "?", "؟")) for line in lines):
+        return [], []
+    if any("|" in line for line in lines):
+        return [], []                          # سطور تقرير/تقدّم مش اختيارات
+    options = [(line, str(index)) for index, line in enumerate(lines, 1)]
+    return options, lines
+
+
+def menu_options(prompt):
+    """(اختيارات، سطور القائمة) من نص سؤال السكريبت."""
+    text = strip_ansi(prompt or "")
+    blocks = [block for block in re.split(r"\n\s*\n", text) if block.strip()]
+    if not blocks:
+        return [], []
+    allow_plain = bool(CHOICE_WORDS_RE.search(text)) or bool(SELECT_LINE_RE.search(text))
+    candidates = blocks[:-1] if len(blocks) > 1 else blocks
+    for block in reversed(candidates):
+        options, lines = _block_options(block, allow_plain)
+        if options:
+            return options, lines
+    return [], []
+
+
+def option_keyboard(options):
+    """زرار لكل اختيار بنفس الترتيب، في شبكة نضيفة."""
+    if not options:
+        return None
+    two = all(len(label) <= OPTION_TWO_PER_ROW for label, _ in options)
+    rows, row = [], []
+    for label, answer in options:
+        shown = label if len(label) <= OPTION_LABEL_MAX else label[:OPTION_LABEL_MAX - 1] + "…"
+        row.append({"text": shown, "callback_data": "ans:" + answer})
+        if not two or len(row) == 2:
+            rows.append(row)
+            row = []
+    if row:
+        rows.append(row)
+    return {"inline_keyboard": rows}
+
+
 def answer_keyboard(prompt):
-    """أزرار بأرقام القائمة، لو فيه قائمة. غير كده None."""
+    """كيبورد السؤال: أزرار الاختيارات، أو متابعة، أو أرقام القائمة."""
+    options, _lines = menu_options(prompt)
+    keyboard = option_keyboard(options)
+    if keyboard:
+        keyboard["inline_keyboard"].append([BACK_BUTTON])
+        return keyboard
+    if CONTINUE_RE.search(strip_ansi(prompt or "")):
+        return {"inline_keyboard": [[{"text": "\u25b6\ufe0f متابعة", "callback_data": "ans:"}],
+                                    [BACK_BUTTON]]}
     numbers = numbered_options(prompt)
     if not numbers:
         return None
@@ -2190,7 +2312,27 @@ def answer_keyboard(prompt):
             row = []
     if row:
         rows.append(row)
+    rows.append([BACK_BUTTON])
     return {"inline_keyboard": rows}
+
+
+def prompt_view(prompt):
+    """(نص قصير، كيبورد) لسؤال السكريبت: سطر واحد بدل لستة مرقّمة."""
+    options, drop = menu_options(prompt)
+    dropped = set(tidy_line(line) for line in drop)
+    keep = [line for line in tidy_lines(prompt) if line not in dropped]
+    keyboard = answer_keyboard(prompt)
+    if options:
+        text = keep[-1][:140] if keep else "اختار من الأزرار \U0001F447"
+    else:
+        text = "\n".join(keep)[:350] or "السكريبت مستني ردك \U0001F447"
+    return text, keyboard
+
+
+def send_prompt(chat_id, prompt):
+    """سؤال السكريبت بيتبعت مرة واحدة: سطر قصير + أزرار."""
+    text, keyboard = prompt_view(prompt)
+    return send(chat_id, text, keyboard=keyboard)
 
 
 def download(file_id):
@@ -2223,16 +2365,168 @@ def cap(text):
 
 # ================== البث الحيّ للمخرجات ==================
 
-LIVE_INTERVAL = 2.0    # أقل مدة بين تحديثين لرسالة التقدم (ثانية)
-LIVE_LINES = 3         # آخر كام سطر جزئي يظهر في رسالة التقدم
-LIVE_CHARS = 2800      # أقصى عدد حروف في رسالة التقدم
-LIVE_BATCH_CHARS = 3000
-LIVE_IDLE_SECONDS = 2.0
-LIVE_BATCH = 10        # لو الكلام كتير، بنجمع كذا سطر في رسالة
+
+# ================== تنضيف شكل المخرجات ==================
+
+CARD_OUTPUT_MAX = 600      # أقصى عدد حروف تظهر في كارت النتيجة
+TRACEBACK_RE = re.compile(
+    r"^\s*(Traceback \(most recent call last\):|File \"[^\"]*\", line \d+|"
+    r"During handling of the above exception|The above exception)")
+ERROR_LINE_RE = re.compile(
+    r"^([A-Za-z_][\w.]*(?:Error|Exception)|SystemExit|KeyboardInterrupt|EOFError|"
+    r"AssertionError)\b\s*:?\s*(.*)$")
+
+# حالة التنضيف لكل تشغيل: السطور النضيفة، ونصها الأصلي (عشان نعرف
+# الاختيارات المرقّمة)، وكام سطر منهم وصل الشات فعلاً.
+TIDY = {"lines": [], "raw": [], "sent": 0, "tb": False, "error": ""}
+
+
+def tidy_line(raw):
+    """سطر واحد نضيف: من غير ألوان، ولا إطار صندوق، ولا ترقيم، ولا سطر «Select»."""
+    line = strip_ansi(raw or "").replace("\t", "  ").rstrip()
+    if not line.strip():
+        return ""
+    if line.strip() == ASK_MARK:
+        return ""
+    if BOX_ONLY_RE.match(line):
+        return ""
+    wrap = BOX_WRAP_RE.match(line)
+    if wrap:
+        line = wrap.group(1)
+    line = line.strip().strip(BOX_CHARS).strip()
+    if not line or SELECT_LINE_RE.match(line):
+        return ""
+    numbered = OPTION_NUMBER_RE.match(line)
+    if numbered:
+        line = numbered.group(2).strip()
+    return line
+
+
+def tidy_lines(text):
+    """سطور نضيفة من نص كامل، من غير المتكرر ورا بعضه."""
+    out = []
+    for raw in (text or "").replace("\r\n", "\n").split("\n"):
+        if "\r" in raw:
+            pieces = [piece for piece in raw.split("\r") if piece.strip()]
+            raw = pieces[-1] if pieces else ""
+        line = tidy_line(raw)
+        if not line or (out and out[-1] == line):
+            continue
+        out.append(line)
+    return out
+
+
+def _repeated_block(lines, raw):
+    """بلوك كامل اتطبع مرتين ورا بعض: بنسيب نسخة واحدة."""
+    count = len(lines)
+    for size in range(min(40, count // 2), 1, -1):
+        if lines[count - 2 * size:count - size] == lines[count - size:]:
+            del lines[count - size:]
+            del raw[count - size:]
+            return True
+    return False
+
+
+def tidy_feed(raw):
+    """بينضّف سطر جديد ويشيل المتكرر، ويرجّع السطر لو لازم يتعرض."""
+    text = strip_ansi(raw or "")
+    stripped = text.strip()
+    if TIDY.get("tb"):
+        if not stripped or text.startswith((" ", "\t")):
+            return ""                          # سطر جوه الـ traceback
+        TIDY["tb"] = False
+        if ERROR_LINE_RE.match(stripped):
+            TIDY["error"] = stripped[:200]     # آخر سطر خطأ: بيظهر في الكارت
+            return ""
+    if TRACEBACK_RE.match(stripped):
+        TIDY["tb"] = True
+        return ""
+    line = tidy_line(text)
+    if not line:
+        return ""
+    lines = TIDY["lines"]
+    if lines and line == lines[-1]:
+        return ""
+    lines.append(line)
+    TIDY["raw"].append(stripped)
+    dropped = False
+    while _repeated_block(lines, TIDY["raw"]):
+        dropped = True
+    if TIDY["sent"] > len(lines):
+        TIDY["sent"] = len(lines)
+    if dropped:
+        return ""                              # البلوك المتكرر اتشال، مش بنبعته
+    return line
+
+
+def tidy_reset():
+    """أول تشغيل جديد: بنصفّر السطور والعداد."""
+    TIDY["lines"] = []
+    TIDY["raw"] = []
+    TIDY["sent"] = 0
+    TIDY["tb"] = False
+    TIDY["error"] = ""
+
+
+def clean_output(text):
+    """نسخة نضيفة من نص كامل (بنستخدمها في الأسئلة والملخصات)."""
+    return "\n".join(tidy_lines(text))
+
+
+def error_line(lines):
+    """آخر سطر خطأ حقيقي في المخرجات (زي KeyError: 'x')، مش تریسباك."""
+    for line in reversed(list(lines)):
+        text = (line or "").strip()
+        if not text or TRACEBACK_RE.match(text):
+            continue
+        if ERROR_LINE_RE.match(text):
+            return text[:200]
+    return ""
+
+
+def failure_reason(code):
+    """سبب الفشل في سطر واحد، من غير أي تریسباك."""
+    err = (LAST.get("error") or "").strip()
+    if err:
+        return err[:160]
+    return "فشل بكود %s" % code
+
+
+def leftover_output():
+    """المخرجات اللي ماوصلتش الشات، من غير التریسباك، ومقصوصة."""
+    with LIVE_LOCK:
+        sent = TIDY["sent"]
+        lines = list(TIDY["lines"])
+    rest = lines[sent:]
+    has_tb = any(TRACEBACK_RE.match(line) for line in rest)
+    err = (LAST.get("error") or "").strip()
+    kept = []
+    for line in rest:
+        if TRACEBACK_RE.match(line):
+            continue
+        if has_tb and line.startswith("  "):
+            continue
+        if err and line.strip() == err:
+            continue
+        kept.append(line)
+    text = "\n".join(kept).strip()
+    if not text:
+        return ""
+    if len(text) > CARD_OUTPUT_MAX:
+        text = text[:CARD_OUTPUT_MAX].rstrip() + "…"
+    return text
+
+
+# ================== البث الحيّ للمخرجات ==================
+
+LIVE_INTERVAL = 5.0        # أقل مدة بين تحديثين لسطر الحالة (ثانية)
+LIVE_BATCH_CHARS = 3000    # أقصى حجم للكتلة اللي بتتبعت مرة واحدة
+LIVE_IDLE_SECONDS = 1.5    # هدوء السكريبت: بنبعت اللي متجمّع
+LIVE_HOLD_LINES = 12       # بنمسك آخر كام سطر لحد ما نتأكد إنهم مش سؤال
 LIVE_LOCK = threading.Lock()
 LIVE = {"active": False, "call": None, "chat_id": None, "msg_id": None,
-        "last": "", "at": 0.0, "partial": [], "redraw": "",
-        "queue": [], "thread": None}
+        "last": "", "at": 0.0, "started": 0.0, "partial": [],
+        "last_output_at": 0.0, "thread": None}
 
 
 ANSI_RE = re.compile(
@@ -2250,7 +2544,7 @@ def strip_ansi(text):
 
 
 def live_push(text):
-    """بنجمع السطور الكاملة بدل ما نبعت كل سطر في رسالة منفصلة."""
+    """بننضّف كل سطر أول ما ييجي، ونمسك آخر كام سطر (يمكن يطلعوا سؤال)."""
     if not text:
         return
     text = strip_ansi(text)
@@ -2258,50 +2552,40 @@ def live_push(text):
         LIVE["last_output_at"] = time.time()
         for char in text:
             if char == "\n":
-                line = "".join(LIVE["partial"]).rstrip()
+                tidy_feed("".join(LIVE["partial"]))
                 LIVE["partial"] = []
-                LIVE["redraw"] = ""
-                LIVE["queue"].append(line + "\n")
             elif char == "\r":
-                line = "".join(LIVE["partial"]).rstrip()
-                LIVE["partial"] = []
-                if line.strip():
-                    LIVE["redraw"] = line
+                LIVE["partial"] = []          # شريط تقدّم بيكتب نفسه من الأول
             else:
                 LIVE["partial"].append(char)
 
+
 def live_progress_text():
-    """نص رسالة التقدم: السطر اللي بيتكتب دلوقتي أو شريط التقدم."""
-    with LIVE_LOCK:
-        tail = "".join(LIVE["partial"]).rstrip()
-        redraw = LIVE["redraw"]
-    lines = [line for line in (redraw, tail) if line.strip()][-LIVE_LINES:]
-    body = "\n".join(lines)
-    if len(body) > LIVE_CHARS:
-        body = "…" + body[-LIVE_CHARS:]
-    return "⏳ شغّال…\n\n" + body if body else "⏳ شغّال…"
+    """سطر حالة واحد قصير، بيتعدّل في مكانه، وبيتمسح في آخر التشغيل."""
+    started = LIVE.get("started") or 0.0
+    secs = int(time.time() - started) if started else 0
+    if secs >= 3:
+        return "⏳ شغّال… %dث" % secs
+    return "⏳ شغّال…"
 
 
-def live_send_chunk(text):
-    """بنبعت كتل قريبة من 3000 حرف مع الحفاظ على حدود السطور."""
-    if not text or not text.strip():
+def live_send_lines(lines):
+    """بيبعت سطور كاملة في كتل قريبة من 3000 حرف، ويحسب اللي وصل الشات."""
+    if not lines:
         return
-    parts = []
-    current = ""
-    for line in text.splitlines(keepends=True):
-        if len(current) + len(line) > LIVE_BATCH_CHARS and current:
-            parts.append(current)
-            current = ""
-        while len(line) > 3800:
+    parts, current = [], ""
+    for line in lines:
+        piece = line + "\n"
+        while len(piece) > 3800:
             if current:
                 parts.append(current)
                 current = ""
-            parts.append(line[:3800])
-            line = line[3800:]
-        current += line
-        if len(current) >= LIVE_BATCH_CHARS:
+            parts.append(piece[:3800])
+            piece = piece[3800:]
+        if current and len(current) + len(piece) > LIVE_BATCH_CHARS:
             parts.append(current)
             current = ""
+        current += piece
     if current:
         parts.append(current)
     for part in parts:
@@ -2309,29 +2593,33 @@ def live_send_chunk(text):
             LIVE["call"]("sendMessage", {"chat_id": LIVE["chat_id"],
                                          "text": part[:3800],
                                          "disable_web_page_preview": True})
+            TIDY["sent"] += part.count("\n")
         except Exception:
             pass
 
+
 def live_tick(force=False):
-    """نبعت الكتل عند بلوغ 3000 حرف أو بعد ثانيتين من الهدوء."""
+    """بيبعت السطور اللي عدّت، وبيسيب آخر كام سطر عشان السؤال."""
     if not LIVE["active"]:
         return
     now = time.time()
+    batch = []
     with LIVE_LOCK:
-        pending = LIVE["queue"]
-        queued_chars = sum(map(len, pending))
-        idle = bool(LIVE.get("last_output_at") and
-                    now - LIVE["last_output_at"] >= LIVE_IDLE_SECONDS)
-        batch = ""
-        if pending and (queued_chars >= LIVE_BATCH_CHARS or idle or force):
-            batch = "".join(pending)
-            pending.clear()
-        if (idle or force) and LIVE["partial"]:
-            batch += "".join(LIVE["partial"])
-            LIVE["partial"] = []
+        partial = "".join(LIVE["partial"])
+        last_out = LIVE.get("last_output_at") or 0.0
+        idle = bool(last_out) and now - last_out >= LIVE_IDLE_SECONDS and not partial
+        unsent = TIDY["lines"][TIDY["sent"]:]
+        if idle or force:
+            batch = list(unsent)
+            if partial:
+                clean = tidy_feed(partial)
+                LIVE["partial"] = []
+                if clean:
+                    batch.append(clean)
+        elif len(unsent) > LIVE_HOLD_LINES:
+            batch = unsent[:len(unsent) - LIVE_HOLD_LINES]
     if batch:
-        live_send_chunk(batch)
-        return
+        live_send_lines(batch)
     body = live_progress_text()
     if body == LIVE["last"]:
         return
@@ -2352,6 +2640,7 @@ def live_tick(force=False):
     except Exception:
         pass
 
+
 def live_loop():
     while LIVE["active"]:
         time.sleep(0.5)
@@ -2362,10 +2651,11 @@ def live_loop():
 
 
 def live_start(call, chat_id):
-    """رسالة تقدم واحدة بتتعدّل، وكل سطر جديد بيتبعت لوحده."""
+    """سطر حالة واحد بيتعدّل، والمخرجات بتتبعت سطور نضيفة."""
+    tidy_reset()
     LIVE.update({"active": True, "call": call, "chat_id": chat_id,
-                 "msg_id": None, "last": "", "at": 0.0, "partial": [],
-                 "redraw": "", "queue": [], "last_output_at": 0.0})
+                 "msg_id": None, "last": "", "at": 0.0, "started": time.time(),
+                 "partial": [], "last_output_at": 0.0})
     try:
         result = call("sendMessage", {"chat_id": chat_id, "text": "⏳ شغّال…",
                                       "disable_web_page_preview": True})
@@ -2379,38 +2669,42 @@ def live_start(call, chat_id):
     thread.start()
 
 
+def live_take_question():
+    """سطور السؤال اللي لسه ماوصلتش الشات (بنشيلها قبل ما تتبعت لوحدها)."""
+    with LIVE_LOCK:
+        partial = "".join(LIVE["partial"]).rstrip()
+        LIVE["partial"] = []
+        if partial:
+            tidy_feed(partial)
+        sent = TIDY["sent"]
+        lines = TIDY["raw"][sent:]             # النص الأصلي: فيه الترقيم
+        TIDY["sent"] = len(TIDY["lines"])      # السؤال بيتبعت رسالة لوحده
+    return lines
+
+
 def live_stop():
-    """بنبعت الكتلة الأخيرة، ونمسح رسالة التقدم، وبعدها تيجي بطاقة النتيجة."""
+    """بنبعت اللي فاضل، ونمسح سطر الحالة، وبعدها تيجي بطاقة النتيجة."""
     LIVE["active"] = False
     thread = LIVE["thread"]
     if thread is not None:
         thread.join(timeout=1.5)
+    batch = []
     with LIVE_LOCK:
-        leftover = "".join(LIVE["queue"])
         partial = "".join(LIVE["partial"]).rstrip()
-        LIVE["queue"] = []
         LIVE["partial"] = []
-    if partial:
-        leftover += partial
-    if leftover:
-        live_send_chunk(leftover)
+        if partial:
+            tidy_feed(partial)
+        batch = TIDY["lines"][TIDY["sent"]:]
+    if batch:
+        live_send_lines(batch)
     chat_id, msg_id, call = LIVE["chat_id"], LIVE["msg_id"], LIVE["call"]
-    LIVE.update({"msg_id": None, "thread": None, "call": None, "chat_id": None})
+    LIVE.update({"msg_id": None, "thread": None, "call": None, "chat_id": None,
+                 "partial": []})
     if msg_id and call:
         try:
             call("deleteMessage", {"chat_id": chat_id, "message_id": msg_id})
         except Exception:
             pass
-
-def clean_output(text):
-    """\r معناها السطر اتكتب من الأول، فبناخد آخر نسخة منه في النتيجة النهائية."""
-    out = []
-    for line in strip_ansi(text or "").replace("\r\n", "\n").split("\n"):
-        if "\r" in line:
-            parts = [piece for piece in line.split("\r") if piece.strip()]
-            line = parts[-1] if parts else ""
-        out.append(line)
-    return "\n".join(out)
 
 
 def stream_output(stream):
@@ -3094,19 +3388,14 @@ def run_code(name, source, chat_id=None):
     SESSION["killed"] = None
     threading.Thread(target=_watch, args=(proc,), daemon=True).start()
 
-    chunks = []
     live_start(lambda method, params: api(method, **params), chat_id)
     try:
         for segment, ended in stream_output(output):
             live_push(segment)
             if ended and segment.strip() == ASK_MARK:
-                prompt = clean_output("".join(chunks)).strip()
-                del chunks[:]
+                prompt = "\n".join(live_take_question()).strip()
                 LAST_QUESTION["text"] = prompt
-                if prompt:
-                    send(chat_id, prompt, keyboard=answer_keyboard(prompt))
-                else:
-                    send(chat_id, "السكريبت بيسأل (مفيش نص):")
+                send_prompt(chat_id, prompt)
                 ev = threading.Event()
                 SESSION["event"] = ev
                 SESSION["answer"] = None
@@ -3130,7 +3419,6 @@ def run_code(name, source, chat_id=None):
                     break
                 SESSION["deadline"] = time.time() + TIMEOUT
                 continue
-            chunks.append(segment)
     finally:
         try:
             proc.stdin.close()
@@ -3150,7 +3438,11 @@ def run_code(name, source, chat_id=None):
         code = "input_timeout"
     else:
         code = 0 if rc == 0 else rc
-    return code, clean_output("".join(chunks)), ""
+    # المخرجات النضيفة هي نفسها اللي اتبعتت للشات، فالكارت مش بيكرّرها
+    body = "\n".join(TIDY["lines"])
+    LAST["error"] = ((TIDY.get("error") or error_line(TIDY["lines"]))
+                     if code != 0 else "")
+    return code, body, ""
 
 
 # ================== الأوامر ==================
@@ -3175,13 +3467,12 @@ def cmd_help(chat_id):
 
 
 def cmd_list(chat_id, hide=None):
+    """لستة السكريبتات: سطر واحد، والأسماء على الأزرار مش في النص."""
     names = [name for name in list_scripts() if not hide or name not in hide]
     if not names:
         return send_with_scripts(chat_id, "مفيش سكريبتات لسه.")
-    shown = ", ".join(names[:MAX_LIST])
-    more = "" if len(names) <= MAX_LIST else "\nو%s كمان" % (len(names) - MAX_LIST)
-    send_with_scripts(chat_id, "عندك %d:\n%s%s\n\nدوس على الاسم تشغّله."
-                      % (len(names), shown, more))
+    send_with_scripts(chat_id, "عندك %d سكريبت. دوس على الاسم تشغّله \U0001F447"
+                      % len(names))
 
 
 def cmd_save(chat_id, rest):
@@ -3355,6 +3646,8 @@ def handle_callback(cb):
             return
         return show(operator_keyboard(item))
     if data.startswith("back:"):
+        if SESSION.get("waiting"):
+            cancel_run(chat_id)
         return show(home_keyboard(admin))
     if data.startswith("all:"):
         try:
