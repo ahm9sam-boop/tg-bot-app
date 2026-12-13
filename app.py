@@ -62,7 +62,7 @@ except Exception:      # لو السيرفر مفيهوش بيانات توقي�
     CAIRO_TZ = datetime.timezone(datetime.timedelta(hours=2))
 
 # بصمة النسخة: بتظهر على /version عشان نتأكد إن النشر وصل
-VERSION = "privacy-users-1"
+VERSION = "etisalat-info-1"
 
 TIMEOUT = 60          # أقصى مدة لتشغيل السكريبت (ثانية)
 MAX_OUTPUT = 3000     # أقصى عدد حروف ترجع من كل سكريبت
@@ -1108,6 +1108,16 @@ BACK_BUTTON = {"text": "\u2b05 رجوع", "callback_data": "back:home"}
 ALL_BUTTON = {"text": "\U0001F4DA كل السكريبتات", "callback_data": "all:0"}
 NO_SCRIPTS_BUTTON = {"text": "مفيش سكريبتات هنا لسه", "callback_data": "noop"}
 
+# أزرار عرض بس: بتظهر جوّه مشغّل معيّن، والضغط عليها بيقول إن الخدمة مش مفعّلة هنا.
+# مفيش تشغيل سكريبت ولا لينك ولا جمع بيانات.
+INFO_BUTTONS = {
+    "etisalat": [
+        {"text": "إيمو سوشيال", "callback_data": "soon:imo"},
+        {"text": "استريمنج", "callback_data": "soon:stream"},
+    ],
+}
+SOON_TEXT = "الخدمة مش مفعّلة هنا."
+
 
 def find_section(key):
     for section in MENU:
@@ -1185,6 +1195,9 @@ def operator_keyboard(item):
     names = operator_scripts(item, list_scripts())
     rows = two_per_row([{"text": script_label(n), "callback_data": "run:" + n[:56]}
                         for n in names])
+    extra = INFO_BUTTONS.get(item.get("key") or "") or []
+    if extra:
+        rows.extend(two_per_row([dict(button) for button in extra]))
     if not rows:
         rows.append([NO_SCRIPTS_BUTTON])
     rows.append([BACK_BUTTON])
@@ -2909,6 +2922,8 @@ def handle_callback(cb):
 
     if data == "noop":
         return
+    if data.startswith("soon:"):
+        return send(chat_id, SOON_TEXT)
     if data.startswith("sec:"):
         section = find_section(data[4:])
         if section is None:
