@@ -1428,8 +1428,15 @@ def screen(key, user_id=None, tg_user=None):
 #  كارت الإثبات
 # ══════════════════════════════════════════════════════════════════
 def proofs_channel():
-    """آيدي قناة الإثباتات، أو None لو مش متظبطة."""
-    for value in (_PROOFS_CHANNEL, PROOFS_CHANNEL_ID, os.environ.get(PROOFS_CHANNEL_ENV)):
+    """آيدي قناة الإثباتات، أو None لو مش متظبطة.
+
+    اللي الأدمن بيحفظه من البوت بيكسب على اللي جاي من متغيرات البيئة.
+    """
+    try:
+        stored = (_snapshot()["meta"] or {}).get("proofs_channel")
+    except Exception:
+        stored = None
+    for value in (stored, _PROOFS_CHANNEL, PROOFS_CHANNEL_ID, os.environ.get(PROOFS_CHANNEL_ENV)):
         if value is None:
             continue
         text = str(value).strip()
@@ -1437,6 +1444,33 @@ def proofs_channel():
             continue
         return int(text) if re.fullmatch(r"-?\d+", text) else text
     return None
+
+
+def set_proofs_channel(value, bot=None, actor=None):
+    """بيحفظ قناة الإثباتات بعد ما يجرّب يبعتلها رسالة.
+
+    بيرجع (ok, رسالة). لو البوت مش قادر يبعت، مفيش حفظ ومفيش تخمين.
+    """
+    global _PROOFS_CHANNEL
+    entry = _channel_entry(value)
+    if not entry or not entry.get("id"):
+        return False, "اكتب يوزر القناة (@name) أو الآيدي الرقمي."
+    channel = entry["id"]
+    target = bot or _BOT
+    if target is None:
+        return False, "مفيش بوت شغال دلوقتي."
+    try:
+        target.send_message(channel, "\U0001F3C6 قناة الإثباتات اتظبطت \u2705 (رسالة تجربة)")
+    except Exception as exc:      # noqa: BLE001
+        return False, ("مش قادر أبعت للقناة دي (%s).\nاتأكد إن البوت أدمن فيها وإن الاسم صح."
+                       % str(exc)[:120])
+    with _guarded():
+        data = _load()
+        data["meta"]["proofs_channel"] = channel
+        _append_log(data, actor, "proofs_channel", channel)
+        _save(data)
+    _PROOFS_CHANNEL = channel
+    return True, "\u2705 قناة الإثباتات بقت <code>%s</code>" % html.escape(channel)
 
 
 def proof_text(task_no, platform, student_name, student_id, done, total_questions, correct, seconds):
@@ -1542,6 +1576,7 @@ def panel_keyboard():
         InlineKeyboardButton("📝 السجل", callback_data="kpanel_log"),
     )
     kb.row(InlineKeyboardButton("💎 الباقات", callback_data="kpanel_plans"))
+    kb.row(InlineKeyboardButton("🏆 قناة الإثباتات", callback_data="kpanel_proofs"))
     kb.row(InlineKeyboardButton("🎁 منح محاولات لمستخدم", callback_data="kpanel_give"))
     return kb
 
@@ -1928,6 +1963,18 @@ def _handle_panel_callback(bot, call):
         done = delete_plan(plan_id, actor=call.from_user.id)
         _swap(bot, call, plans_admin_text(), plans_admin_keyboard())
         _answer(bot, call, "الباقة اتشالت 🗑" if done else "مفيش باقة بالرقم ده.", show_alert=True)
+    elif data == "kpanel_proofs":
+        _set_pending(call.from_user.id, "proofschannel")
+        current = proofs_channel()
+        _swap(
+            bot,
+            call,
+            _header("🏆 قناة الإثباتات")
+            + "\nالحالية: <b>%s</b>\n" % html.escape(str(current) if current else "مش متظبطة")
+            + "\nابعت يوزر القناة أو الآيدي الرقمي، وهبعتلها رسالة تجربة قبل ما أحفظ.\n"
+            "لازم البوت يكون أدمن فيها.",
+            InlineKeyboardMarkup().row(InlineKeyboardButton("🔙 رجوع", callback_data="kpanel_home")),
+        )
     elif data == "kpanel_give":
         _set_pending(call.from_user.id, "give")
         _swap(
@@ -2136,6 +2183,10 @@ def register(bot, home_callback=None, plans_callback=None):
                 "✅ %s محاولة اتحطّت لـ %s. رصيده بقى <b>%s</b>." % (amount, target, balance),
                 reply_markup=panel_keyboard(),
             )
+        elif kind == "proofschannel":
+            ok, reply = set_proofs_channel(text, bot=bot, actor=user.id)
+            bot.send_message(message.chat.id, reply,
+                             reply_markup=panel_keyboard() if ok else None)
         elif kind == "invitelimit":
             ok, reply = set_invite_limit(text, actor=user.id)
             bot.send_message(message.chat.id, ("✅ " if ok else "❌ ") + reply, reply_markup=panel_keyboard())
