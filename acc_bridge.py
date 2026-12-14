@@ -306,10 +306,9 @@ def handle_callback(cb):
     if call.data in GATED_CALLBACKS or call.data == "acc_check":
         block = gate_block(call.from_user.id)
         if block and block.get("unsure"):
-            # البوت مش قادر يقرا العضوية (غالبًا مش أدمن في القنوات): بنعدّي ونسجّل
+            # البوت مش قادر يقرا العضوية: بنقفل وبنقول للأدمن، مش بنعدّي
             print("⚠️ بوابة: مش قادر أتأكد | user=%s | %s"
                   % (call.from_user.id, block.get("missing") or "unsure"), flush=True)
-            block = None
         if block:
             print("بوابة: %s لسه محتاج يشترك في %s" % (call.from_user.id,
                                                       block.get("missing") or "غير معروف"), flush=True)

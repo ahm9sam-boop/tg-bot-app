@@ -5462,6 +5462,24 @@ def cmd_document(chat_id, doc, caption):
     run_source(chat_id, label, code)
 
 
+def acc_gate_guard(chat_id, user_id=None):
+    """بوابة الاشتراك على التشغيل: اللي مش مشترك في القنوات مايشغّلش حاجة.
+
+    الأدمن وصاحب البوت بيمرّوا على طول (من جوه الملف نفسه).
+    """
+    if acc_bridge is None or not acc_bridge.ready():
+        return True
+    uid = user_id or chat_id
+    block = acc_bridge.gate_block(uid)
+    if not block:
+        return True
+    try:
+        send(chat_id, block["text"], keyboard=block.get("markup"), markdown_html=True)
+    except Exception as exc:      # noqa: BLE001
+        say("بوابة التشغيل:", exc)
+    return False
+
+
 def platform_scripts():
     """أسماء سكريبتات قسم «🧩 المنصة» بس — هي اللي بتستهلك محاولات."""
     section = find_section("platform") or {}
@@ -5502,6 +5520,8 @@ def run_source(chat_id, name, source):
     global RUNNING
     if RUNNING:
         return send(chat_id, "فيه سكريبت شغال دلوقتي. استنى يخلص أو ابعت /cancel.")
+    if not acc_gate_guard(chat_id):
+        return
     if not acc_run_guard(chat_id, name):
         return
     RUNNING = True

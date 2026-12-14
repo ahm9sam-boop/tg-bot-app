@@ -1817,11 +1817,9 @@ def _handle_acc_callback(bot, call):
     if data == "acc_check":
         block = must_join(user.id, bot)
         if block and block.get("unsure"):
-            # البوت مش قادر يقرا عضوية القنوات (غالبًا مش أدمن فيها).
-            # مش بنقفل على الناس: بنعدّيهم ونسجّل الحالة عشان الأدمن يظبط الحقوق.
+            # البوت مش قادر يقرا العضوية — بنقفل وبنقول للأدمن في اللوج
             print("⚠️ بوابة الاشتراك: مش قادر أتأكد من العضوية | user=%s | channels=%s"
                   % (user.id, block.get("missing") or "غير معروف"), flush=True)
-            block = None
         if not block:
             text, markup = screen("account", user.id, user)
             _swap(bot, call, "✅ تمام، اتأكدت من الاشتراك.\n" + text, markup)
