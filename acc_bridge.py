@@ -25,7 +25,7 @@ _PHOTO = None
 _ME = None
 _READY = False
 
-HOME_CALLBACK = "menu"      # زر «الرئيسية» بيرجع لقايمة البوت نفسها
+HOME_CALLBACK = "menu"      # زر «الرئيسية» بيرجع لقايمة البوت نفسها (app.py بيرد على menu)
 
 # بوابة الاشتراك: شاشة «حسابي» بس هي اللي بتطلب الانضمام للقنوات.
 GATED_COMMANDS = ("account",)
@@ -177,7 +177,41 @@ _BRIDGE = _BridgeBot()
 
 # ================== التركيب ==================
 
-def setup(send, edit, answer, member, photo, owner_id=None, store_path=None, me=None):
+def set_catalog(menu):
+    """بيركّب شاشات «المنصات» و«الخدمات» بتاعة الملف على أقسام البوت الحقيقية.
+
+    كل عنصر في قايمة البوت بيتحوّل لزرار في الشاشة بنفس الكولباك بتاعه
+    (run: للسكريبت، op: للمشغّل)، فمفيش زرار ميّت ولا قايمة تانية مكررة.
+    """
+    platforms, services = [], []
+    for section in menu or []:
+        if not isinstance(section, dict):
+            continue
+        sec_key = str(section.get("key") or "")
+        for item in section.get("items") or []:
+            if not isinstance(item, dict):
+                continue
+            label = str(item.get("label") or item.get("script") or item.get("key") or "").strip()
+            if not label:
+                continue
+            if item.get("key"):
+                entry = ("\U0001F4F6", label, "op:" + str(item["key"]))
+            elif item.get("script"):
+                entry = ("\U0001F9E9", label, "run:" + str(item["script"])[:56])
+            else:
+                continue
+            if sec_key == "platform":
+                platforms.append(entry)
+            else:
+                services.append(entry)
+    if platforms:
+        panel.PLATFORMS = platforms
+    if services:
+        panel.SERVICES = services
+    return {"platforms": len(platforms), "services": len(services)}
+
+
+def setup(send, edit, answer, member, photo, owner_id=None, store_path=None, me=None, menu=None):
     """بندّه من app.py مرة واحدة بعد ما البوت يقوم."""
     global _SEND, _EDIT, _ANSWER, _MEMBER, _PHOTO, _ME, _READY
     _SEND, _EDIT, _ANSWER, _MEMBER, _PHOTO, _ME = send, edit, answer, member, photo, me
@@ -186,6 +220,7 @@ def setup(send, edit, answer, member, photo, owner_id=None, store_path=None, me=
     if owner_id:
         # الأدمن والمالك بتاع البوت هو صاحب البوت، مش الرقم المكتوب في الملف
         panel.configure(admin_id=owner_id, owner_id=owner_id)
+    set_catalog(menu)
     panel.register(_BRIDGE, home_callback=HOME_CALLBACK)
     _READY = True
     return True

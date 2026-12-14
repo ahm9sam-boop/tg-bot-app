@@ -3724,6 +3724,9 @@ def handle_callback(cb):
 
     if data == "noop":
         return
+    # ===== زر «🏠 الرئيسية» اللي جوه قسم الحساب: بيرجع لكارت البوت =====
+    if data == "menu":
+        return send(chat_id, start_card(), keyboard=home_keyboard(admin), markdown_html=True)
     if data.startswith("soon:"):
         return send(chat_id, SOON_TEXT)
     if data.startswith("sec:"):
@@ -6377,6 +6380,7 @@ def main():
                 owner_id=OWNER_ID or None,
                 store_path=ACC_LOCAL,
                 me=lambda: api("getMe"),
+                menu=MENU,
             )
             say("قسم الحساب والدعوات اتظبط.")
             threading.Thread(target=acc_watch, daemon=True).start()

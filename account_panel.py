@@ -1125,6 +1125,28 @@ def dev_keyboard():
     return InlineKeyboardMarkup().row(_home_row())
 
 
+def plans_text():
+    return (
+        _header("💎 الاشتراك والباقات")
+        + "\nالاشتراك بيتم بطريقتين:\n"
+        "🎟 <b>كود تفعيل</b>: تحطه من «حسابي ← تفعيل كود» وبيزوّد محاولاتك.\n"
+        "🎁 <b>دعوات</b>: كل صاحبك يفتح لينك الدعوة ويتفعّل، محاولاتك بتزيد.\n"
+        + SEP
+        + "\nالأسعار والباقات نفسها بيحددها الأدمن، كلّمه وهو يقولك المتاح."
+    )
+
+
+def plans_keyboard():
+    kb = InlineKeyboardMarkup()
+    kb.row(
+        InlineKeyboardButton("🎟 تفعيل كود", callback_data="acc_code"),
+        InlineKeyboardButton("🎁 دعوة الأصدقاء", callback_data="acc_scr_invite"),
+    )
+    kb.row(_contact_button())
+    kb.row(_home_row())
+    return kb
+
+
 def account_text(record):
     uid = _as_int(record.get("id"))
     name = " ".join(part for part in (record.get("first_name"), record.get("last_name")) if part).strip() or "—"
@@ -1202,9 +1224,14 @@ def account_keyboard(user_id):
         InlineKeyboardButton("🎟 تفعيل كود", callback_data="acc_code"),
     )
     kb.row(
-        InlineKeyboardButton("💎 الاشتراك والباقات", callback_data=_PLANS_CALLBACK),
-        _contact_button(),
+        InlineKeyboardButton("🧩 المنصات", callback_data="acc_scr_platforms"),
+        InlineKeyboardButton("🌐 الخدمات", callback_data="acc_scr_services"),
     )
+    kb.row(
+        InlineKeyboardButton("🎁 دعوة الأصدقاء", callback_data="acc_scr_invite"),
+        InlineKeyboardButton("💎 الاشتراك والباقات", callback_data=_PLANS_CALLBACK),
+    )
+    kb.row(_contact_button())
     kb.row(
         InlineKeyboardButton("📖 طريقة الاستخدام", callback_data="acc_scr_help"),
         InlineKeyboardButton("👨‍💻 المطور", callback_data="acc_scr_dev"),
@@ -1274,6 +1301,8 @@ def screen(key, user_id=None, tg_user=None):
         return HELP_TEXT, help_keyboard()
     if key == "dev":
         return developer_text(), dev_keyboard()
+    if key == "plans":
+        return plans_text(), plans_keyboard()
     return menu_text(), menu_keyboard()
 
 
@@ -1665,7 +1694,7 @@ def _handle_acc_callback(bot, call):
         if link:
             _copy_fallback(bot, call, link)
     elif data == "acc_plans":
-        _answer(bot, call, "مفيش باقات متاحة دلوقتي.", show_alert=True)
+        _swap(bot, call, plans_text(), plans_keyboard())
     elif data.startswith("acc_scr_"):
         key = data[len("acc_scr_"):]
         text, markup = screen(key, user.id, user)
@@ -2035,7 +2064,8 @@ def _selftest():
         check("✅ المهام المنجزة: <b>0</b>" in text, "الصفحة فيها عدد المهام")
         check("الاشتراك: <b>—</b>" in text, "الاشتراك «—» لما مفيش")
         check("🔁 المحاولات: <b>1</b>" in text, "الصفحة فيها رصيد المحاولات")
-        check(len(keyboard.keyboard) == 3 and all(len(row) <= 2 for row in keyboard.keyboard), "أزرار حسابي صفين بحد أقصى")
+        check(len(keyboard.keyboard) >= 3 and all(len(row) <= 2 for row in keyboard.keyboard), "أزرار حسابي صفين بحد أقصى")
+        check("acc_scr_platforms" in datas(keyboard) and "acc_scr_services" in datas(keyboard), "شاشات المنصات والخدمات متوصّلة من حسابي")
         check(datas(keyboard)[-1] == "acc_scr_home", "حسابي فيه صف «🏠 الرئيسية»")
         check("acc_code" in datas(keyboard), "زر «🎟 تفعيل كود»")
         contact_button = [b for row in keyboard.keyboard for b in row if "تواصل مع الأدمن" in str(getattr(b, "text", ""))][0]
