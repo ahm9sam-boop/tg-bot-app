@@ -6852,6 +6852,8 @@ def main():
     def _seed_then_catalog():
         try:
             seed_builtin_scripts()
+            names = list_scripts()
+            say("سكريبتات الداتاسيت: %d — %s" % (len(names), ", ".join(names) or "مفيش"))
         finally:
             if acc_bridge is not None:
                 try:

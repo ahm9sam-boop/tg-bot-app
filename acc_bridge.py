@@ -292,7 +292,8 @@ def handle_text(msg):
         try:
             handler(message)
             return True
-        except Exception:
+        except Exception as exc:      # noqa: BLE001
+            print("⚠️ قسم الحساب أمر:", exc, flush=True)
             return False
     return False
 
@@ -305,7 +306,14 @@ def handle_callback(cb):
     # بوابة الاشتراك: شاشة حسابي، وزرار «تحققت» بعد الانضمام
     if call.data in GATED_CALLBACKS or call.data == "acc_check":
         block = gate_block(call.from_user.id)
+        if block and block.get("unsure"):
+            # البوت مش قادر يقرا العضوية (غالبًا مش أدمن في القنوات): بنعدّي ونسجّل
+            print("⚠️ بوابة: مش قادر أتأكد | user=%s | %s"
+                  % (call.from_user.id, block.get("missing") or "unsure"), flush=True)
+            block = None
         if block:
+            print("بوابة: %s لسه محتاج يشترك في %s" % (call.from_user.id,
+                                                      block.get("missing") or "غير معروف"), flush=True)
             _EDIT(chat_id, message_id, block["text"], _markup(block.get("markup")))
             _ANSWER(call.id, "لازم تشترك الأول.", True)
             return True
@@ -323,7 +331,8 @@ def handle_callback(cb):
         try:
             handler(call)
             return True
-        except Exception:
+        except Exception as exc:      # noqa: BLE001
+            print("⚠️ قسم الحساب زرار %s:" % (call.data,), exc, flush=True)
             return False
     return False
 
