@@ -72,7 +72,7 @@ except Exception:      # لو السيرفر مفيهوش بيانات توقي�
     CAIRO_TZ = datetime.timezone(datetime.timedelta(hours=2))
 
 # بصمة النسخة: بتظهر على /version عشان نتأكد إن النشر وصل
-VERSION = "clean-ui-3"
+VERSION = "clean-ui-4"
 
 TIMEOUT = 60          # أقصى مدة لتشغيل السكريبت (ثانية)
 # سكريبتات محتاجة وقت أطول (بتشتغل خطوة خطوة وبتبعت تقدمها)
@@ -193,6 +193,705 @@ def delete_script(name):
 # لو الداتاسيت فيه سكريبت بنفس الاسم، مش بنلمسه ومش بنكتب فوقه.
 
 BUILTIN_SCRIPTS = {
+    # ===== سكريبتات «🧩 المنصة» من بوت الموبايل (platform_bot_v2) =====
+    # كيرو (الحل الكامل): بيدخل بحساب الطالب ويحل دروس المنصة كلها.
+    "qureo_full_solve": r'''#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""حل مواد منصة كيرو كاملة (JavaScript / Python) — ملف واحد يشتغل في بوتك.
+
+الكود متاخد من كلاس QureoClient في مستودع marwan646-glitch/qureo-telegram-bot
+(ملف main.py، فرع main): اختيار المادة، الأقسام، الفصول، المحاضرات، الأسئلة
+اللي جوه المحاضرات، الاختبارات، ومسار المراجعة. نفس الطلبات والترتيب.
+
+الفرق عن سكربت الحل اللي عندك في بوتك: ده بيمشي على كل المواد اللي على الحساب
+لوحده، وبيطبع سطر تقدم لكل مادة ولكل فصل ولكل محاضرة، وفي الآخر خلاصة.
+
+محتاج: Student ID وباسورد منصة كيرو.
+لازم نت مصري والـ VPN مقفول، لأن كيرو بترفض الاتصال من برة مصر.
+"""
+
+import json
+import sys
+import time
+
+try:
+    import requests
+except Exception:
+    print("محتاج مكتبة requests. شغّل الأمر: pip install requests")
+    sys.exit(0)
+
+TIMEOUT = 25
+BASE = "https://me-tp.qureo.education/api/study"
+LOGIN = "https://me-portal.qureo.education/oauth2/password-login"
+USERINFO = "https://me-portal.qureo.education/oauth2/userinfo"
+TP_HOME = "https://me-tp.qureo.education/"
+
+BLOCKED_TEXT = ("كيرو رافضة الاتصال من الشبكة دي. لازم نت مصري والـ VPN مقفول.")
+NETWORK_TEXT = "مش قادر أوصل لمنصة كيرو. اتأكد إن النت شغال وإن الـ VPN مقفول."
+
+
+class Fail(Exception):
+    """خطأ بنطبع للمستخدم بالعربي بدل ما السكربت يقع."""
+
+
+def ask(text):
+    try:
+        return input(text + " ").strip()
+    except EOFError:
+        raise Fail("مفيش إدخال.")
+
+
+def safe_json(response):
+    try:
+        return response.json()
+    except Exception:
+        return None
+
+
+def short(value, limit=44):
+    text = str(value or "").replace("\n", " ").strip()
+    return text[:limit] or "بدون اسم"
+
+
+# ════════════════════════════════════════════════════════════════
+#  منطق منصة كيرو (زي ما هو في المصدر)
+# ════════════════════════════════════════════════════════════════
+class QureoClient:
+    def __init__(self):
+        self.session = requests.Session()
+        self.session.headers.update({
+            "User-Agent": ("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
+                           "(KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"),
+            "Content-Type": "application/json",
+            "origin": "https://me-portal.qureo.education",
+            "referer": "https://me-portal.qureo.education/login",
+            "accept-language": "en-US,en;q=0.9,ar;q=0.8",
+        })
+        self.userinfo = {}
+        self.courses = []
+
+    def _get(self, url, allow_redirects=True):
+        try:
+            return self.session.get(url, timeout=TIMEOUT, allow_redirects=allow_redirects)
+        except requests.exceptions.RequestException:
+            raise Fail(NETWORK_TEXT)
+
+    def _put(self, url, body=None):
+        try:
+            return self.session.put(url, json=(body if body is not None else {}),
+                                    timeout=TIMEOUT)
+        except requests.exceptions.RequestException:
+            raise Fail(NETWORK_TEXT)
+
+    def login(self, student_id, password):
+        try:
+            r = self.session.post(LOGIN,
+                                  data=json.dumps({"student_id": student_id,
+                                                   "password": password}),
+                                  allow_redirects=False, timeout=TIMEOUT)
+        except requests.exceptions.RequestException:
+            raise Fail(NETWORK_TEXT)
+        if r.status_code not in (200, 302):
+            if r.status_code in (401, 403):
+                raise Fail("الـ Student ID أو الباسورد غلط، أو كيرو رافضة الشبكة دي.")
+            raise Fail("فشل تسجيل الدخول لكيرو (HTTP %s)." % r.status_code)
+
+        u = self._get(USERINFO)
+        if safe_json(u) is None:
+            raise Fail(BLOCKED_TEXT)
+        self.userinfo = safe_json(u) or {}
+        if not self.userinfo.get("id"):
+            raise Fail("بيانات الطالب غلط أو الحساب مش موجود.")
+        raw = self.userinfo.get("available_courses") or []
+        real = [c for c in raw if isinstance(c, dict)
+                and "trial" not in str(c.get("course_code") or "").lower()
+                and "trial" not in str(c.get("content_id") or "").lower()]
+        self.courses = real or [c for c in raw if isinstance(c, dict)]
+        return self.userinfo
+
+    def is_grade_two(self):
+        has_python = any(
+            "python" in str(c.get("course_code") or c.get("content_id") or "").lower()
+            for c in self.courses
+        )
+        return len(self.courses) >= 2 or has_python
+
+    def find_course(self, keyword):
+        kw = keyword.lower()
+        for c in self.courses:
+            text = ("%s %s" % (c.get("course_code", ""), c.get("content_id", ""))).lower()
+            if kw == "javascript" and ("javascript" in text
+                                       or ("java" in text and "python" not in text)):
+                return c
+            if kw == "python" and "python" in text:
+                return c
+        return None
+
+    def _select_course(self, content_id):
+        self.session.headers.update({"referer": TP_HOME})
+        self.session.cookies.set("student_selected_content_id", content_id,
+                                 domain="me-tp.qureo.education")
+        self._get("%s?content_id=%s" % (TP_HOME, content_id), allow_redirects=False)
+        self._get(BASE + "/students/me")
+
+    def _get_section_id(self, content_id):
+        data = safe_json(self._get(BASE + "/courses/%s" % content_id)) or {}
+        basic = data.get("basic_section")
+        if isinstance(basic, dict) and basic.get("id") is not None:
+            return basic["id"]
+        sections = data.get("sections")
+        if isinstance(sections, list) and sections:
+            if isinstance(sections[0], dict) and sections[0].get("id") is not None:
+                return sections[0]["id"]
+        return 5 if content_id == "javascript_ar" else None
+
+    def _get_test_result(self, cid, is_review):
+        path = "review/result" if is_review else "test/result"
+        data = safe_json(self._get(BASE + "/students/chapters/%s/%s" % (cid, path)))
+        if isinstance(data, dict) and "result" in data:
+            return data["result"]
+        return data or {}
+
+    def _extract_answers(self, result):
+        answers = {}
+        for c in result.get("choice_results", []):
+            correct = next((ch["choice"]["id"] for ch in c.get("choices", [])
+                            if ch.get("correct")), None)
+            if correct:
+                answers[c["question_id"]] = ("choice", correct)
+        for d in result.get("description_results", []):
+            if d.get("model_answer"):
+                answers[d["question_id"]] = ("desc", d["model_answer"])
+        return answers
+
+    def _solve_try_talk(self, talk, default_lang):
+        talk_type = talk.get("type", "try")
+        body = talk.get("body") or {}
+        codes = body.get("codes", [])
+        if not codes:
+            return
+        code = next((c for c in codes if c.get("editable")), codes[0])
+        editor_type = body.get("editor_type", "code")
+        lang = code.get("lang") or default_lang
+        url = "%s/students/lecture-talks/%s" % (BASE, talk["id"])
+
+        if editor_type == "demo":
+            self._put(url, {"value": {("%s_demo" % talk_type):
+                                      {"lang": lang, "answer": code.get("code") or ""}}})
+            return
+
+        if editor_type in ("part", "line"):
+            placeholders = code.get("placeholders") or []
+            if not placeholders:
+                return
+            partial = [{"name": p.get("name", ""), "code": p.get("model_answer", "")}
+                       for p in placeholders]
+            r = self._put(url, {"value": {("%s_partial" % talk_type):
+                                          {"lang": lang, "answers": partial}}})
+            if r.status_code != 200:
+                values = [p.get("model_answer", "") for p in placeholders]
+                self._put(url, {"value": {talk_type: {"lang": lang,
+                                                      "answer": json.dumps({"parts": values})}}})
+            return
+
+        answer = code.get("model_answer") or ""
+        if answer:
+            self._put(url, {"value": {talk_type: {"lang": lang, "answer": answer}}})
+
+    def _solve_talk(self, talk, default_lang):
+        ttype = talk.get("type")
+        body = talk.get("body") or {}
+        url = "%s/students/lecture-talks/%s" % (BASE, talk["id"])
+
+        if ttype in ("choice_question", "choice_survey"):
+            choices = body.get("choices", [])
+            if choices:
+                self._put(url, {"value": {ttype: {"value": choices[0]["value"]}}})
+        elif ttype == "puzzle":
+            model = body.get("model_answer") or [
+                c.get("id", "") for c in (body.get("cards") or [])
+                if isinstance(c, dict) and c.get("id")
+            ]
+            if model:
+                self._put(url, {"value": {"puzzle": {"answer": model}}})
+        elif ttype in ("try", "try_large"):
+            self._solve_try_talk(talk, default_lang)
+
+    def _solve_lectures(self, lectures, default_lang, label, chapter_index, chapter_total):
+        for i, lec in enumerate(lectures, 1):
+            lid = lec["id"]
+            print("    محاضرة %s من %s" % (i, len(lectures)), flush=True)
+            self._put("%s/students/lectures/%s" % (BASE, lid))
+            lec_data = safe_json(self._get(BASE + "/lectures/%s" % lid)) or {}
+            for talk in lec_data.get("talks", []):
+                self._solve_talk(talk, default_lang)
+            self._put("%s/students/lectures/%s/complete" % (BASE, lid))
+            time.sleep(0.05)
+
+    def _answer_question(self, qid, typ, val, is_review):
+        path = "review-questions" if is_review else "test-questions"
+        if typ == "choice":
+            self._put("%s/students/%s/%s/answer/choice" % (BASE, path, qid),
+                      {"choice_id": val})
+        else:
+            self._put("%s/students/%s/%s/answer/description" % (BASE, path, qid),
+                      {"answer_code": val})
+
+    def _fill_dummy(self, questions, is_review, default_lang):
+        for q in questions:
+            if not isinstance(q, dict) or "question" not in q:
+                continue
+            qid = q["question"]["id"]
+            choices = q.get("choices")
+            if choices:
+                self._answer_question(qid, "choice", choices[0]["id"], is_review)
+            elif q.get("descriptions") is not None:
+                descs = q.get("descriptions") or []
+                editable = next((d for d in descs if isinstance(d, dict) and d.get("editable")),
+                                descs[0] if descs else {})
+                lang = (editable.get("lang") if isinstance(editable, dict) else None) or default_lang
+                dummy = "print()" if "python" in lang.lower() else "console.log();"
+                self._answer_question(qid, "desc", dummy, is_review)
+
+    def _submit_answers(self, questions, answers, is_review):
+        for q in questions:
+            if not isinstance(q, dict) or "question" not in q:
+                continue
+            qid = q["question"]["id"]
+            if qid in answers:
+                typ, val = answers[qid]
+                self._answer_question(qid, typ, val, is_review)
+
+    def _solve_chapter(self, cid, is_review, default_lang, label, chapter_index, chapter_total):
+        ch = safe_json(self._get(BASE + "/chapters/%s" % cid)) or {}
+        if not ch:
+            return False
+        lectures = sorted(ch.get("lectures", []), key=lambda x: x["seq"])
+        total = (ch.get("chapter") or {}).get("question_count", 0)
+        state = safe_json(self._get("%s/students/chapters/%s/test" % (BASE, cid))) or {}
+        result = self._get_test_result(cid, is_review)
+        correct = result.get("correct_count", 0) or 0
+
+        if not state.get("work_in_process") and state.get("visible_result") and correct >= total:
+            print("  [%s من %s] خلصان من قبل، بعديه" % (chapter_index, chapter_total), flush=True)
+            return True
+
+        print("  [%s من %s] بسجّل المحاضرات وأحل الأسئلة اللي جواها" %
+              (chapter_index, chapter_total), flush=True)
+        self._solve_lectures(lectures, default_lang, label, chapter_index, chapter_total)
+
+        if total == 0 or correct >= total:
+            return True
+
+        print("  [%s من %s] بفتح الاختبار" % (chapter_index, chapter_total), flush=True)
+        self._put("%s/students/chapters/%s/test" % (BASE, cid))
+        time.sleep(0.3)
+
+        questions = safe_json(self._get("%s/chapters/%s/test" % (BASE, cid)))
+        if not isinstance(questions, list) or not questions:
+            return False
+
+        answers = self._extract_answers(result)
+        if len(answers) < len(questions):
+            self._fill_dummy(questions, is_review, default_lang)
+            time.sleep(1.2)
+            result = self._get_test_result(cid, is_review)
+            correct = result.get("correct_count", 0) or 0
+            answers = self._extract_answers(result)
+            if correct >= total:
+                return True
+            self._put("%s/students/chapters/%s/test" % (BASE, cid))
+            time.sleep(0.5)
+            questions = safe_json(self._get("%s/chapters/%s/test" % (BASE, cid)))
+            if not isinstance(questions, list) or not questions:
+                return False
+
+        self._submit_answers(questions, answers, is_review)
+        time.sleep(1.2)
+
+        result = self._get_test_result(cid, is_review)
+        correct = result.get("correct_count", 0) or 0
+        if 0 < correct < total:
+            answers = self._extract_answers(result)
+            if len(answers) >= total:
+                self._put("%s/students/chapters/%s/test" % (BASE, cid))
+                time.sleep(0.5)
+                questions = safe_json(self._get("%s/chapters/%s/test" % (BASE, cid)))
+                if isinstance(questions, list) and questions:
+                    self._submit_answers(questions, answers, is_review)
+                    time.sleep(1.2)
+        return True
+
+    def run_course(self, course, label, stats):
+        content_id = course["content_id"]
+        default_lang = "python" if "python" in content_id.lower() else "javascript"
+        self._select_course(content_id)
+        section_id = self._get_section_id(content_id)
+        if section_id is None:
+            raise Fail("مالقيتش قسم المادة: %s" % label)
+
+        chapters = (safe_json(self._get(BASE + "/sections/%s" % section_id)) or {}).get("chapters", [])
+        if not chapters:
+            raise Fail("مفيش فصول متاحة في %s" % label)
+
+        chapters.sort(key=lambda c: c.get("seq", 0))
+        total_ch = len(chapters)
+        for idx, ch in enumerate(chapters, 1):
+            is_review = ch.get("test_type", "review") == "review"
+            kind = "مراجعة" if is_review else "اختبار"
+            print("\n  فصل %s من %s (%s): %s" % (idx, total_ch, kind,
+                                                short(ch.get("name") or "بدون اسم")), flush=True)
+            if self._solve_chapter(ch["id"], is_review, default_lang, label, idx, total_ch):
+                stats["chapters"] = stats.get("chapters", 0) + 1
+                print("  فصل %s من %s: تم ✅" % (idx, total_ch), flush=True)
+            else:
+                print("  فصل %s من %s: متوقف" % (idx, total_ch), flush=True)
+            time.sleep(0.1)
+        return total_ch
+
+
+def main():
+    print("حل مواد كيرو (JavaScript / Python)")
+    student_id = ask("اكتب Student ID بتاع منصة كيرو:")
+    if not student_id:
+        raise Fail("من غير Student ID مش هعرف أدخل.")
+    password = ask("اكتب باسورد منصة كيرو:")
+    if not password:
+        raise Fail("من غير باسورد مش هعرف أدخل.")
+
+    client = QureoClient()
+    print("\nبسجل الدخول...", flush=True)
+    userinfo = client.login(student_id, password)
+
+    name = (userinfo.get("name") or userinfo.get("student_name")
+            or userinfo.get("full_name") or userinfo.get("username"))
+    if name:
+        print("أهلاً %s ✅" % short(name, 50), flush=True)
+    else:
+        print("دخلت ✅", flush=True)
+
+    if not client.courses:
+        raise Fail("الحساب فاتح بس مفيش مواد متاحة عليه.")
+
+    print("على الحساب %s مادة: %s" % (
+        len(client.courses),
+        "، ".join(short(c.get("course_code") or c.get("content_id") or "مادة", 20)
+                  for c in client.courses)), flush=True)
+
+    stats = {}
+    started = time.monotonic()
+    done_courses = 0
+
+    for idx, course in enumerate(client.courses, 1):
+        content_id = course.get("content_id") or course.get("course_code")
+        if not content_id:
+            continue
+        label = short(course.get("course_code") or content_id, 20)
+        print("\nالمادة %s من %s: %s" % (idx, len(client.courses), label), flush=True)
+        try:
+            client.run_course(course, label, stats)
+            done_courses += 1
+        except Fail as problem:
+            print("  المادة دي وقفت: %s" % problem, flush=True)
+
+    minutes = int((time.monotonic() - started) // 60)
+    print("\nالخلاصة:", flush=True)
+    print("  المواد: %s من %s" % (done_courses, len(client.courses)), flush=True)
+    print("  الفصول اللي خلصت: %s" % stats.get("chapters", 0), flush=True)
+    if minutes:
+        print("  الوقت: حوالي %s دقيقة." % minutes, flush=True)
+    if done_courses == 0:
+        raise Fail("مفيش ولا مادة خلصت. اتأكد من بيانات الدخول وحالة الحساب.")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Fail as problem:
+        print("\nمش هينفع: %s" % problem)
+    except KeyboardInterrupt:
+        print("\nاتوقف.")
+    except Exception as problem:
+        print("\nحصل خطأ مش متوقع: %s" % str(problem)[:200])
+''',
+    # توفاس (بنك الأسئلة): بيجمع بنك إجابات من الاختبارات ويحلها.
+    "tofas_solve": r'''#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""حل اختبارات منصة TOFAS (JavaScript) — ملف واحد يشتغل في بوتك.
+
+الكود متاخد من كلاس TofasClient في مستودع marwan646-glitch/qureo-telegram-bot
+(ملف main.py، فرع main). نفس الاختبارات العشرة ونفس خطوة المحاولتين:
+المحاولة الأولى بتجمع الإجابات الصح في بنك إجابات، والمحاولة التانية بتسلّمها.
+
+البنك بيتحفظ في ملف tofas_answers.json جنب السكربت، فكل مرة بتشغّل فيها
+السكربت بيبقى معاه الإجابات اللي جمعها قبل كده، وبيجمع الزيادة بس.
+
+محتاج: اسم المستخدم/كود الطالب وباسورد منصة TOFAS.
+لازم نت مصري والـ VPN مقفول، لأن المنصة بترفض الاتصال من برة مصر (403).
+"""
+
+import json
+import os
+import sys
+import time
+
+try:
+    import requests
+except Exception:
+    print("محتاج مكتبة requests. شغّل الأمر: pip install requests")
+    sys.exit(0)
+
+TIMEOUT = 25
+BASE = "https://egy.learning.programming-sc.com"
+MODE = "practice"
+TESTS = ([("t-js-l1-ar-%s" % i) for i in range(1, 6)]
+         + [("t-js-l1-en-%s" % i) for i in range(1, 6)])
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+BANK_FILE = os.path.join(HERE, "tofas_answers.json")
+
+BLOCKED_TEXT = ("المنصة رافضة الاتصال من الشبكة دي (403). "
+                "لازم نت مصري والـ VPN مقفول.")
+NETWORK_TEXT = "مش قادر أوصل لمنصة TOFAS. اتأكد إن النت شغال."
+
+
+class Fail(Exception):
+    """خطأ بنطبع للمستخدم بالعربي بدل ما السكربت يقع."""
+
+
+def ask(text):
+    try:
+        return input(text + " ").strip()
+    except EOFError:
+        raise Fail("مفيش إدخال.")
+
+
+def safe_json(response):
+    try:
+        return response.json()
+    except Exception:
+        return None
+
+
+def load_bank():
+    try:
+        with open(BANK_FILE, encoding="utf-8") as fh:
+            data = json.load(fh)
+            return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def save_bank(bank):
+    try:
+        with open(BANK_FILE, "w", encoding="utf-8") as fh:
+            json.dump(bank, fh, ensure_ascii=False, indent=2)
+        return True
+    except OSError:
+        return False
+
+
+# ════════════════════════════════════════════════════════════════
+#  منطق منصة TOFAS (زي ما هو في المصدر)
+# ════════════════════════════════════════════════════════════════
+class TofasClient:
+    def __init__(self):
+        self.session = requests.Session()
+        self.session.headers.update({
+            "accept": "application/json, text/plain, */*",
+            "content-type": "application/json",
+            "origin": BASE,
+            "user-agent": ("Mozilla/5.0 (Linux; Android 14; Infinix X6531B) "
+                           "AppleWebKit/537.36 (KHTML, like Gecko) "
+                           "Chrome/158.0.0.0 Mobile Safari/537.36"),
+        })
+
+    def login(self, username, password):
+        self.session.headers["referer"] = BASE + "/login"
+        try:
+            r = self.session.post(BASE + "/api/auth/login",
+                                  json={"username": username, "password": password},
+                                  timeout=TIMEOUT)
+        except requests.exceptions.RequestException:
+            raise Fail(NETWORK_TEXT)
+
+        if r.status_code == 403:
+            raise Fail(BLOCKED_TEXT)
+        if r.status_code == 401:
+            raise Fail("اسم المستخدم أو الباسورد غلط في TOFAS.")
+        if r.status_code != 200:
+            raise Fail("فشل تسجيل الدخول في TOFAS (HTTP %s) — اتأكد من البيانات."
+                       % r.status_code)
+
+        body = safe_json(r) or {}
+        token = self.session.cookies.get("auth_token") or body.get("token")
+        if not token:
+            raise Fail("مالقيتش رمز الجلسة في TOFAS.")
+        self.session.headers["cookie"] = "auth_token=%s" % token
+
+    def _end_existing_attempt(self, attempt_id):
+        for endpoint in ("/api/attempts/%s/cancel" % attempt_id,
+                         "/api/attempts/%s/submit" % attempt_id):
+            try:
+                if self.session.post(BASE + endpoint, timeout=TIMEOUT).status_code == 200:
+                    return True
+            except requests.exceptions.RequestException:
+                pass
+        return False
+
+    def _start_attempt(self, test_id):
+        try:
+            r = self.session.get(BASE + "/api/attempts/current?test_id=%s&mode=%s"
+                                 % (test_id, MODE), timeout=TIMEOUT)
+            data = safe_json(r)
+            if r.status_code == 200 and isinstance(data, dict) and data.get("id"):
+                self._end_existing_attempt(data["id"])
+        except requests.exceptions.RequestException:
+            pass
+
+        self.session.headers["referer"] = ("%s/practice/%s?mode=%s&questionIndex=0"
+                                           % (BASE, test_id, MODE))
+        try:
+            r = self.session.post(BASE + "/api/attempts/start",
+                                  json={"test_id": test_id, "mode": MODE},
+                                  timeout=TIMEOUT)
+            if r.status_code == 200:
+                data = safe_json(r) or {}
+                return (data.get("id") or data.get("attempt_id")
+                        or (data.get("data") or {}).get("id"))
+        except requests.exceptions.RequestException:
+            pass
+        return None
+
+    def _get_questions(self, test_id):
+        try:
+            r = self.session.get(BASE + "/api/tests/%s/questions" % test_id, timeout=TIMEOUT)
+            if r.status_code == 200:
+                data = safe_json(r)
+                if isinstance(data, list):
+                    return data
+                if isinstance(data, dict):
+                    return data.get("questions") or data.get("data") or []
+        except requests.exceptions.RequestException:
+            pass
+        return []
+
+    def _submit_answer(self, attempt_id, question_id, answer_id):
+        try:
+            return self.session.post(BASE + "/api/attempts/%s/answers" % attempt_id,
+                                     json={"question_id": question_id,
+                                           "selected_answer_id": answer_id},
+                                     timeout=TIMEOUT)
+        except requests.exceptions.RequestException:
+            return None
+
+
+# ════════════════════════════════════════════════════════════════
+#  الواجهة: سطر تقدم لكل اختبار وفي الآخر خلاصة
+# ════════════════════════════════════════════════════════════════
+def run_all(client, bank):
+    total_tests = len(TESTS)
+    completed = 0
+    new_total = 0
+
+    for idx, test_id in enumerate(TESTS, 1):
+        print("\nاختبار %s من %s: %s" % (idx, total_tests, test_id), flush=True)
+        print("  بفتح المحاولة وبجمع الإجابات...", flush=True)
+
+        attempt_1 = client._start_attempt(test_id)
+        if not attempt_1:
+            print("  متوقف: المحاولة مش بتفتح.", flush=True)
+            continue
+
+        questions = client._get_questions(test_id)
+        if not questions:
+            print("  متوقف: مفيش أسئلة راجعة من المنصة.", flush=True)
+            continue
+
+        new_found = 0
+        for q in questions:
+            qid = q.get("id") or q.get("question_id")
+            if qid in bank:
+                continue
+            options = q.get("options") or q.get("answers") or []
+            if not options:
+                continue
+
+            res = client._submit_answer(attempt_1, qid, options[0].get("id"))
+            if res is not None and res.status_code == 200:
+                res_data = safe_json(res) or {}
+                if res_data.get("is_correct"):
+                    bank[qid] = options[0]["id"]
+                    new_found += 1
+                elif res_data.get("correct_answer_id"):
+                    bank[qid] = res_data["correct_answer_id"]
+                    new_found += 1
+            time.sleep(0.15)
+
+        if new_found:
+            save_bank(bank)
+            new_total += new_found
+            print("  لقيت %s إجابة جديدة (البنك بقى %s)." % (new_found, len(bank)), flush=True)
+
+        print("  بسجّل المحاولة التانية وبسلّم الإجابات...", flush=True)
+        attempt_2 = client._start_attempt(test_id)
+        if not attempt_2:
+            print("  متوقف: المحاولة التانية مش بتفتح.", flush=True)
+            continue
+
+        questions_2 = client._get_questions(test_id)
+        for q in questions_2:
+            qid = q.get("id") or q.get("question_id")
+            if qid in bank:
+                client._submit_answer(attempt_2, qid, bank[qid])
+            time.sleep(0.15)
+        completed += 1
+        print("  تم ✅ (%s من %s)" % (completed, total_tests), flush=True)
+        time.sleep(0.3)
+
+    return completed, new_total
+
+
+def main():
+    print("حل اختبارات TOFAS (JavaScript)")
+    username = ask("اكتب اسم المستخدم / كود الطالب بتاع TOFAS:")
+    if not username:
+        raise Fail("من غير كود الطالب مش هعرف أدخل.")
+    password = ask("اكتب باسورد TOFAS:")
+    if not password:
+        raise Fail("من غير باسورد مش هعرف أدخل.")
+
+    bank = load_bank()
+    print("\nالبنك فيه %s إجابة محفوظة من مرات قبل كده." % len(bank), flush=True)
+    print("بسجل الدخول...", flush=True)
+
+    client = TofasClient()
+    client.login(username, password)
+    print("دخلت ✅\nعندي %s اختبار." % len(TESTS), flush=True)
+
+    completed, new_total = run_all(client, bank)
+
+    print("\nالخلاصة:", flush=True)
+    print("  الاختبارات اللي اتسلّمت: %s من %s" % (completed, len(TESTS)), flush=True)
+    print("  إجابات جديدة انضافت للبنك: %s (البنك بقى %s)" % (new_total, len(bank)), flush=True)
+    if save_bank(bank):
+        print("  البنك محفوظ في tofas_answers.json جنب السكربت.", flush=True)
+    else:
+        print("  مش قادر أحفظ ملف البنك جنب السكربت (مفيش صلاحية كتابة).", flush=True)
+    if completed == 0:
+        raise Fail("مفيش ولا اختبار خلص في TOFAS. اتأكد إن الحساب فاتح عليه الاختبارات.")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Fail as problem:
+        print("\nمش هينفع: %s" % problem)
+    except KeyboardInterrupt:
+        print("\nاتوقف.")
+    except Exception as problem:
+        print("\nحصل خطأ مش متوقع: %s" % str(problem)[:200])
+''',
     # هدية السوشيال (اتصالات)
     "DOWNLOAD_GIFT_1_SOCIAL_UNITS": r'''import os
 import sys
@@ -3223,7 +3922,7 @@ def last_question_line():
 def start_card():
     """كارت /start: سطرين بس، والباقي أزرار — مفيش لستة في النص."""
     return ("\U0001F916 <b>بوت سكريبتاتي</b>\n"
-            "بشغّل السكريبتات وبوريك النتيجة هنا. اختار من الأزرار \U0001F447")
+            "بشغّل سكريبتات بايثون اللي تبعتهم، وبوريك النتيجة هنا.")
 
 
 def result_card(name, code, secs, body=None):
@@ -3275,6 +3974,9 @@ LABEL_MAX = 14
 SCRIPT_LABELS = {
     "kero": "كيرو",
     "Tofas": "توفاس",
+    "qureo_full_solve": "كيرو كامل",
+    "spx_solve": "الثقافة المالية",
+    "tofas_solve": "توفاس",
     "etisalat": "خدمة العملاء",
     "my_etisalat": "إنشاء حساب",
     "del_accounts": "حذف حساب",
@@ -3292,6 +3994,8 @@ def script_name(name):
 def script_emoji(name):
     """ايموجي ثابت لكل سكريبت، ومش بيتكرر لو الإسمين طلعوا نفس الإيموجي."""
     fixed = {"kero": "\U0001F4D5", "Tofas": "\U0001F680", "gemini": "\U0001F9E0",
+             "qureo_full_solve": "\U0001F393", "spx_solve": "\U0001F4B0",
+             "tofas_solve": "\U0001F4BB",
              "Twist_Music_Kemo_v4": "\U0001F3B5",
              "DOWNLOAD_GIFT_1_SOCIAL_UNITS": "\U0001F381", "DOWNLOAD_GIFT_2_STREAMING_UNITS": "\U0001F3AC"}
     if name in fixed:
@@ -3312,8 +4016,11 @@ def script_label(name):
 # قسم -> (سكريبتات على طول) أو (مشغّلين وكل مشغّل ليه سكريبتاته)
 MENU = [
     {"key": "platform", "label": "\U0001F9E9 المنصة",
-     "items": [{"script": "kero"}, {"script": "Tofas"},
-               {"script": "spx_solve", "label": "الثقافة المالية (SPX)"}]},
+     "items": [{"script": "kero", "label": "\U0001F4D5 كيرو"},
+               {"script": "Tofas", "label": "\U0001F680 توفاس"},
+               {"script": "qureo_full_solve", "label": "\U0001F393 كيرو كامل"},
+               {"script": "spx_solve", "label": "\U0001F4B0 الثقافة المالية"},
+               {"script": "tofas_solve", "label": "\U0001F4BB توفاس"}]},
     {"key": "net", "label": "\U0001F310 النت المجاني",
      "items": [
          {"key": "etisalat", "label": "اتصالات",
@@ -3388,13 +4095,20 @@ def two_per_row(buttons):
 
 
 def home_keyboard(admin=False):
-    """قائمة الأقسام في شبكة نضيفة: الأقسام اتنين في الصف."""
-    rows = two_per_row([{"text": section["label"], "callback_data": "sec:" + section["key"]}
-                        for section in MENU])
+    """قايمة البوت بشكل بوت الموبايل: كل قسم في صف، وبعده أزرار الحساب."""
+    rows = [[{"text": section["label"], "callback_data": "sec:" + section["key"]}]
+            for section in MENU]
     rows.append([ALL_BUTTON])
+    rows.append([CONTACT_BUTTON])
+    if admin:
+        # «إضافة سكريبت» و«المستخدمين» للأدمن بس: مش بتتبني خالص لقايمة حد تاني
+        rows.append([ADD_BUTTON])
+        rows.append([{"text": "\U0001F465 المستخدمين", "callback_data": "usr:0"}])
     if acc_bridge is not None:
-        rows.append([acc_bridge.account_button()])
-    rows.append([CONTACT_BUTTON, ADD_BUTTON])
+        rows.append([acc_bridge.account_button(),
+                     {"text": "\U0001F381 دعوة الأصدقاء", "callback_data": "acc_scr_invite"}])
+        rows.append([{"text": "\U0001F4D6 طريقة الاستخدام", "callback_data": "acc_scr_help"},
+                     {"text": "\U0001F468‍\U0001F4BB المطور", "callback_data": "acc_scr_dev"}])
     if admin:
         # لوحة التحكم بتظهر لصاحب البوت/الأدمن بس — القايمة بتتبني لكل واحد لوحده
         rows.append([{"text": "\U0001F451 لوحة التحكم", "callback_data": "kpanel_home"}])
