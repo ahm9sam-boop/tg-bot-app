@@ -401,12 +401,12 @@ def post_test_proof():
         return {"ok": False, "channel": str(channel), "error": str(exc)}
 
 
-def proof_run_text(platform, chat_id, student_name, done, total, chapters, reviews, tests, seconds):
+def proof_run_text(platform, chat_id, student_name, done, total, chapters, reviews, tests, seconds, task_no=None):
     """كارت إثبات لسكريبت خلّص شغل: نفس شكل كارت الملف، بس بأرقام السكريبت."""
     return (
         "🏆 New Proof\n"
         + panel.SEP
-        + "\n📌 البند: —\n"
+        + "\n📌 البند: %s\n"
         "🗂 البيانات: %s\n"
         "👤 الطالب: %s | %s\n"
         "🎓 المنصة: %s\n"
@@ -414,7 +414,7 @@ def proof_run_text(platform, chat_id, student_name, done, total, chapters, revie
         "📚 دروس: %s | مراجعات: %s | اختبارات: %s\n"
         "⏱ الوقت: %s ثانية\n"
         "📅 التاريخ: %s"
-        % (platform, student_name or "—", chat_id, platform,
+        % (task_no if task_no else "—", platform, student_name or "—", chat_id, platform,
            done, total, chapters, reviews, tests, seconds, panel._fmt_date())
     )
 
@@ -452,8 +452,13 @@ def post_run_proof(name, chat_id, output, seconds):
     data = parse_run_output(output)
     if data["done"] <= 0:
         return None
+    try:
+        task_no = panel.next_run_no(chat_id)
+    except Exception:
+        task_no = None
     text = proof_run_text(platform, chat_id, data["name"], data["done"], data["total"],
-                          data["chapters"], data["reviews"], data["tests"], seconds)
+                          data["chapters"], data["reviews"], data["tests"], seconds,
+                          task_no=task_no)
     try:
         _SEND(channel, text, None, False)
         return True

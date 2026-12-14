@@ -1200,6 +1200,18 @@ def delete_plan(plan_id, actor=None):
         return True
 
 
+def next_run_no(user_id):
+    """رقم البند لكارت الإثبات: عدّاد لكل مستخدم، محفوظ في نفس الملف المتزامن."""
+    uid = int(user_id)
+    with _guarded():
+        data = _load()
+        record, _ = _get_or_create(data, uid)
+        number = _as_int(record.get("proof_no")) + 1
+        record["proof_no"] = number
+        _save(data)
+        return number
+
+
 def plans_admin_text():
     plans = list_plans()
     if not plans:
