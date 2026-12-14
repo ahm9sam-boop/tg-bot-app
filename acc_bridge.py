@@ -126,7 +126,11 @@ class _BridgeBot(object):
     def message_handler(self, commands=None, content_types=None, func=None, **kwargs):
         def decorator(handler):
             for name in commands or []:
-                _COMMANDS[str(name).lstrip("/").lower()] = handler
+                clean = str(name).lstrip("/").lower()
+                if clean == "menu":
+                    # /menu بتاعت الملف بتعمل قايمة تانية مكررة للبوت، فبنستبعدها
+                    continue
+                _COMMANDS[clean] = handler
             if content_types or func is not None:
                 _TEXT.append((func, handler))
             return handler

@@ -3908,6 +3908,8 @@ def handle(msg):
         send(chat_id, start_card(), keyboard=home_keyboard(admin), markdown_html=True)
     elif cmd == "/help":
         cmd_help(chat_id)
+    elif cmd == "/menu":
+        send(chat_id, start_card(), keyboard=home_keyboard(admin), markdown_html=True)
     elif cmd == "/list":
         cmd_list(chat_id, pay_hidden(user))
     elif cmd == "/save":
