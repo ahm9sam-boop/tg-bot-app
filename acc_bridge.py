@@ -237,7 +237,11 @@ def is_own_callback(data):
 
 
 def command_handler(name):
-    return _COMMANDS.get(str(name or "").lstrip("/").split("@")[0].lower())
+    """دالة الأمر: بناخد أول كلمة بس عشان الأوامر اللي معاها باراميتر (‎/code X، ‎/ban 555) تشتغل."""
+    parts = str(name or "").strip().split()
+    if not parts:
+        return None
+    return _COMMANDS.get(parts[0].lstrip("/").split("@")[0].lower())
 
 
 def gate_block(user_id):

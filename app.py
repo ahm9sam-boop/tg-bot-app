@@ -1468,6 +1468,11 @@ MENU = [
 ]
 
 BACK_BUTTON = {"text": "\u2b05 رجوع", "callback_data": "back:home"}
+# قسم -> (نص الزرار, كولباك) لشاشة الملف اللي بتخص القسم ده
+SECTION_ACCOUNT_SCREEN = {
+    "platform": ("\U0001F9E9 كل المنصات", "acc_scr_platforms"),
+    "net": ("\U0001F310 كل الخدمات", "acc_scr_services"),
+}
 ALL_BUTTON = {"text": "\U0001F4DA كل السكريبتات", "callback_data": "all:0"}
 NO_SCRIPTS_BUTTON = {"text": "مفيش سكريبتات هنا لسه", "callback_data": "noop"}
 
@@ -1551,6 +1556,10 @@ def section_keyboard(section):
                 buttons.append({"text": script_label(name),
                                 "callback_data": "run:" + name[:56]})
     rows = two_per_row(buttons)
+    # شاشة الملف الخاصة بالقسم: المنصات جوّه قسم المنصة، والخدمات جوّه قسم الخدمات
+    extra = SECTION_ACCOUNT_SCREEN.get(str(section.get("key") or ""))
+    if extra and acc_bridge is not None and acc_bridge.ready():
+        rows.append([{"text": extra[0], "callback_data": extra[1]}])
     rows.append([BACK_BUTTON])
     return {"inline_keyboard": rows}
 
@@ -2035,8 +2044,11 @@ def gate_admin_keyboard():
             [{"text": "\u2705 إضافة حد", "callback_data": "adm:add"}],
             [{"text": "\u274c شيل حد", "callback_data": "adm:del"}],
             [{"text": "\U0001F4B3 تأكيد دفع", "callback_data": "adm:pay"}],
-            [{"text": "\U0001F39B إظهار وإخفاء الأقسام", "callback_data": "adm:mh"}],
-            [BACK_BUTTON]]
+            [{"text": "\U0001F39B إظهار وإخفاء الأقسام", "callback_data": "adm:mh"}]]
+    # لوحة قسم الحساب والأكواد (account_panel) بتتفتح من هنا
+    if acc_bridge is not None and acc_bridge.ready():
+        rows.append([{"text": "\U0001F464 لوحة الحساب والأكواد", "callback_data": "kpanel_home"}])
+    rows.append([BACK_BUTTON])
     return {"inline_keyboard": rows}
 
 

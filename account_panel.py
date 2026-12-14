@@ -1224,10 +1224,6 @@ def account_keyboard(user_id):
         InlineKeyboardButton("🎟 تفعيل كود", callback_data="acc_code"),
     )
     kb.row(
-        InlineKeyboardButton("🧩 المنصات", callback_data="acc_scr_platforms"),
-        InlineKeyboardButton("🌐 الخدمات", callback_data="acc_scr_services"),
-    )
-    kb.row(
         InlineKeyboardButton("🎁 دعوة الأصدقاء", callback_data="acc_scr_invite"),
         InlineKeyboardButton("💎 الاشتراك والباقات", callback_data=_PLANS_CALLBACK),
     )
@@ -2065,7 +2061,6 @@ def _selftest():
         check("الاشتراك: <b>—</b>" in text, "الاشتراك «—» لما مفيش")
         check("🔁 المحاولات: <b>1</b>" in text, "الصفحة فيها رصيد المحاولات")
         check(len(keyboard.keyboard) >= 3 and all(len(row) <= 2 for row in keyboard.keyboard), "أزرار حسابي صفين بحد أقصى")
-        check("acc_scr_platforms" in datas(keyboard) and "acc_scr_services" in datas(keyboard), "شاشات المنصات والخدمات متوصّلة من حسابي")
         check(datas(keyboard)[-1] == "acc_scr_home", "حسابي فيه صف «🏠 الرئيسية»")
         check("acc_code" in datas(keyboard), "زر «🎟 تفعيل كود»")
         contact_button = [b for row in keyboard.keyboard for b in row if "تواصل مع الأدمن" in str(getattr(b, "text", ""))][0]
