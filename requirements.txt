@@ -15,5 +15,3 @@ rich>=13,<15
 python-dotenv
 fake-useragent
 certifi
-# بروكسي مصري للسكربتات: بيتثبت من الفولدر اللي جانبه وبيتحمل لوحده مع app.py
-./proxyhook
