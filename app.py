@@ -877,15 +877,35 @@ def send(chat_id, text, keyboard=None, markdown_html=False):
 
 
 def _acc_edit(chat_id, message_id, text, keyboard):
-    """تعديل رسالة من قسم الحساب."""
+    """تعديل رسالة من قسم الحساب.
+
+    لو الرسالة صورة (كارت /start مثلًا) مش فيها نص يتعدّل، بنحاول نعدّل الكابشن،
+    ولو ده فشل كمان بنبعت شاشة جديدة — عشان الزرار مايبقاش شكله ميّت.
+    """
     params = {"chat_id": chat_id, "message_id": message_id, "text": text[:4000],
               "parse_mode": "HTML", "disable_web_page_preview": True}
     if keyboard:
         params["reply_markup"] = keyboard
     try:
         api("editMessageText", **params)
+        return
     except Exception as exc:
         say("قسم الحساب editMessageText:", exc)
+        if "not modified" in str(exc).lower():
+            return
+    caption = {"chat_id": chat_id, "message_id": message_id, "caption": text[:1000],
+               "parse_mode": "HTML"}
+    if keyboard:
+        caption["reply_markup"] = keyboard
+    try:
+        api("editMessageCaption", **caption)
+        return
+    except Exception:
+        pass
+    try:
+        send(chat_id, text, keyboard=keyboard, markdown_html=True)
+    except Exception as exc:
+        say("قسم الحساب send:", exc)
 
 
 def _acc_answer(callback_query_id, text, show_alert):
@@ -4339,6 +4359,7 @@ def handle(msg):
         if acc_bridge is None or not acc_bridge.ready():
             return send(chat_id, "قسم الحساب مش متاح.")
         result = acc_bridge.post_test_proof()
+        say("prooftest:", result)
         if result.get("ok"):
             return send(chat_id, "✅ كارت تجريبي اتبعت على %s" % result.get("channel"))
         return send(chat_id, "❌ الكارت ماتبعتش: %s" % (result.get("error") or "مش معروف"))
