@@ -1,0 +1,260 @@
+# -*- coding: utf-8 -*-
+"""جسر بين account_panel (الحساب والدعوات والأكواد) وبوت السيرفر.
+
+الملف الأصلي مكتوب لـ pyTelegramBotAPI وبيركّب نفسه على بوت telebot.
+البوت بتاعنا مش telebot، فالجسر ده بيقلّد الجزء الصغير اللي الملف بيستخدمه
+من واجهة telebot (send_message / edit_message_text / answer_callback_query /
+get_chat_member / send_photo + المسجّلات message_handler و callback_query_handler)
+فوق عميل تيليجرام اللي عندنا. مفيش بوت تاني، ولا polling، ولا توكن زيادة.
+
+لو pyTelegramBotAPI مش متثبتة، الاستيراد هنا بيفشل وapp.py بيكمّل عادي من غير
+القسم ده - البوت مايقفش.
+"""
+
+import account_panel as panel
+
+_COMMANDS = {}     # اسم الأمر من غير /  ->  دالة
+_TEXT = []         # [(func, handler)] للمسجّلات اللي بتستقبل نص حر
+_CALLBACKS = []    # [(func, handler)] لأزرار الكولباك
+
+_SEND = None
+_EDIT = None
+_ANSWER = None
+_MEMBER = None
+_PHOTO = None
+_ME = None
+_READY = False
+
+HOME_CALLBACK = "menu"      # زر «الرئيسية» بيرجع لقايمة البوت نفسها
+ACCOUNT_CALLBACK = "acc_scr_account"
+
+
+# ================== بدائل بسيطة لكائنات telebot ==================
+
+class _User(object):
+    def __init__(self, raw):
+        raw = raw or {}
+        self.id = raw.get("id")
+        self.is_bot = bool(raw.get("is_bot"))
+        self.first_name = raw.get("first_name") or ""
+        self.last_name = raw.get("last_name") or ""
+        self.username = raw.get("username") or ""
+
+
+class _Chat(object):
+    def __init__(self, raw):
+        raw = raw or {}
+        self.id = raw.get("id")
+        self.type = raw.get("type") or "private"
+
+
+class _Message(object):
+    def __init__(self, raw):
+        raw = raw or {}
+        self.message_id = raw.get("message_id")
+        self.chat = _Chat(raw.get("chat"))
+        self.from_user = _User(raw.get("from"))
+        self.text = raw.get("text") or ""
+        self.content_type = "text" if raw.get("text") else "other"
+
+
+class _Call(object):
+    def __init__(self, raw):
+        raw = raw or {}
+        self.id = raw.get("id")
+        self.data = raw.get("data") or ""
+        self.from_user = _User(raw.get("from"))
+        self.message = _Message(raw.get("message") or {})
+
+
+class _Member(object):
+    def __init__(self, raw):
+        self.status = str((raw or {}).get("status") or "")
+
+
+class _Me(object):
+    def __init__(self, raw):
+        raw = raw or {}
+        self.id = raw.get("id")
+        self.username = raw.get("username") or ""
+        self.first_name = raw.get("first_name") or ""
+        self.is_bot = True
+
+
+def _markup(value):
+    """كيوبورد telebot -> dict اللي عميلنا بيفهمه.
+
+    بنحوّل الأزرار بإيدينا لأن أزرار «انسخ» في الملف بتستخدم copy_text بشكل
+    مش متوافق مع to_dict بتاع المكتبة. الزرار بيفضل شغال من غير copy_text،
+    والملف نفسه بيرجع يبعت النص في رسالة لو النسخ مش متاح.
+    """
+    if value is None:
+        return None
+    if isinstance(value, dict):
+        return value
+    rows = getattr(value, "keyboard", None)
+    if rows is None:
+        to_dict = getattr(value, "to_dict", None)
+        if callable(to_dict):
+            try:
+                return to_dict()
+            except Exception:
+                return None
+        return None
+    out = []
+    for row in rows:
+        line = []
+        for button in row or []:
+            item = {"text": str(getattr(button, "text", "") or "")}
+            callback = getattr(button, "callback_data", None)
+            url = getattr(button, "url", None)
+            if callback:
+                item["callback_data"] = str(callback)
+            elif url:
+                item["url"] = str(url)
+            else:
+                item["callback_data"] = "noop"
+            line.append(item)
+        if line:
+            out.append(line)
+    return {"inline_keyboard": out}
+
+
+class _BridgeBot(object):
+    """الشكل اللي account_panel.register بينده عليه."""
+
+    def message_handler(self, commands=None, content_types=None, func=None, **kwargs):
+        def decorator(handler):
+            for name in commands or []:
+                _COMMANDS[str(name).lstrip("/").lower()] = handler
+            if content_types or func is not None:
+                _TEXT.append((func, handler))
+            return handler
+        return decorator
+
+    def callback_query_handler(self, func=None, **kwargs):
+        def decorator(handler):
+            _CALLBACKS.append((func, handler))
+            return handler
+        return decorator
+
+    def send_message(self, chat_id, text, reply_markup=None, parse_mode=None,
+                     disable_web_page_preview=True, **kwargs):
+        return _SEND(chat_id, text, _markup(reply_markup), bool(parse_mode))
+
+    def edit_message_text(self, text=None, chat_id=None, message_id=None,
+                          reply_markup=None, parse_mode=None, **kwargs):
+        if not (chat_id and message_id):
+            return None
+        return _EDIT(chat_id, message_id, text or "", _markup(reply_markup))
+
+    def answer_callback_query(self, callback_query_id, text=None, show_alert=False, **kwargs):
+        return _ANSWER(callback_query_id, text, show_alert)
+
+    def get_chat_member(self, chat_id, user_id):
+        return _Member(_MEMBER(chat_id, user_id))
+
+    def send_photo(self, chat_id, photo, caption=None, reply_markup=None, **kwargs):
+        return _PHOTO(chat_id, photo, caption or "", _markup(reply_markup))
+
+    def get_me(self):
+        try:
+            return _Me(_ME() if _ME else None)
+        except Exception:
+            return None
+
+
+# ================== التركيب ==================
+
+def setup(send, edit, answer, member, photo, owner_id=None, store_path=None, me=None):
+    """بندّه من app.py مرة واحدة بعد ما البوت يقوم."""
+    global _SEND, _EDIT, _ANSWER, _MEMBER, _PHOTO, _ME, _READY
+    _SEND, _EDIT, _ANSWER, _MEMBER, _PHOTO, _ME = send, edit, answer, member, photo, me
+    if store_path:
+        panel.configure(path=store_path)
+    if owner_id:
+        # الأدمن والمالك بتاع البوت هو صاحب البوت، مش الرقم المكتوب في الملف
+        panel.configure(admin_id=owner_id, owner_id=owner_id)
+    panel.register(_BridgeBot(), home_callback=HOME_CALLBACK)
+    _READY = True
+    return True
+
+
+def ready():
+    return _READY
+
+
+def is_own_callback(data):
+    """زرار من أزرار القسم ده؟"""
+    return isinstance(data, str) and (
+        data.startswith("acc_") or data.startswith("kpanel_"))
+
+
+def command_handler(name):
+    return _COMMANDS.get(str(name or "").lstrip("/").split("@")[0].lower())
+
+
+def handle_command(msg, handler):
+    """بينادي أمر من أوامر الملف على رسالة تيليجرام الخام."""
+    handler(_Message(msg))
+    return True
+
+
+def handle_text(msg):
+    """نص حر: بس لو الملف مستني رد على سؤال (كود/بث/إلخ)."""
+    message = _Message(msg)
+    for func, handler in list(_TEXT):
+        try:
+            if func is not None and not func(message):
+                continue
+        except Exception:
+            continue
+        try:
+            handler(message)
+            return True
+        except Exception:
+            return False
+    return False
+
+
+def handle_callback(cb):
+    """زرار acc_* أو kpanel_*."""
+    call = _Call(cb)
+    for func, handler in list(_CALLBACKS):
+        try:
+            if func is not None and not func(call):
+                continue
+        except Exception:
+            continue
+        try:
+            handler(call)
+            return True
+        except Exception:
+            return False
+    return False
+
+
+def account_button():
+    """الزرار الوحيد اللي بيظهر في قايمة البوت."""
+    return {"text": "\U0001F464 حسابي", "callback_data": ACCOUNT_CALLBACK}
+
+
+def on_start(msg):
+    """تسجيل الدخول وربط الدعوة لو الرسالة جاية من لينك ref_..."""
+    if not _READY:
+        return None
+    user = (msg or {}).get("from") or {}
+    user_id = user.get("id")
+    if not user_id:
+        return None
+    payload = panel.start_payload((msg or {}).get("text") or "")
+    try:
+        return panel.register_start(
+            user_id,
+            first_name=user.get("first_name") or "",
+            last_name=user.get("last_name") or "",
+            username=user.get("username") or None,
+            payload=payload,
+        )
+    except Exception:
+        return None

@@ -35,6 +35,16 @@ import traceback
 import urllib.error
 import urllib.request
 
+# قسم الحساب والدعوات (account_panel) — لو pyTelegramBotAPI مش متثبتة
+# البوت بيكمّل عادي من غير القسم ده، مايقفش خالص.
+try:
+    import acc_bridge
+except Exception as _acc_error:      # noqa: BLE001
+    acc_bridge = None
+    _ACC_ERROR = _acc_error
+else:
+    _ACC_ERROR = None
+
 # ================== الإعدادات ==================
 
 TELEGRAM_BOT_TOKEN = (os.environ.get("TELEGRAM_BOT_TOKEN") or "").strip()
@@ -471,6 +481,70 @@ def send(chat_id, text, keyboard=None, markdown_html=False):
     if markdown_html:
         params["parse_mode"] = "HTML"
     api("sendMessage", **params)
+
+
+def _acc_edit(chat_id, message_id, text, keyboard):
+    """تعديل رسالة من قسم الحساب."""
+    params = {"chat_id": chat_id, "message_id": message_id, "text": text[:4000],
+              "parse_mode": "HTML", "disable_web_page_preview": True}
+    if keyboard:
+        params["reply_markup"] = keyboard
+    try:
+        api("editMessageText", **params)
+    except Exception as exc:
+        say("قسم الحساب editMessageText:", exc)
+
+
+def _acc_answer(callback_query_id, text, show_alert):
+    try:
+        api("answerCallbackQuery", callback_query_id=callback_query_id,
+            text=text or "", show_alert=bool(show_alert))
+    except Exception as exc:
+        say("قسم الحساب answerCallbackQuery:", exc)
+
+
+def _acc_member(chat_id, user_id):
+    try:
+        return api("getChatMember", chat_id=chat_id, user_id=user_id)
+    except Exception:
+        return {}
+
+
+def acc_pull():
+    """بننزّل ملف قسم الحساب من الداتاسيت قبل ما القسم يقوم."""
+    if not (HF_TOKEN and HF_REPO):
+        return
+    try:
+        raw = hf_request(HF_FILES % (HF_REPO, HF_BRANCH, ACC_STATE_PATH))
+        if not raw:
+            return
+        json.loads(raw.decode("utf-8"))      # نتأكد إنه JSON سليم قبل ما نكتبه
+        with open(ACC_LOCAL, "wb") as fh:
+            fh.write(raw)
+    except Exception as exc:      # noqa: BLE001
+        say("قسم الحساب pull:", exc)
+
+
+def acc_watch(interval=60):
+    """بنرفع ملف قسم الحساب على الداتاسيت لما يتغيّر، عشان مايضيعش مع ريستارت."""
+    last = None
+    while True:
+        time.sleep(interval)
+        try:
+            with open(ACC_LOCAL, "rb") as fh:
+                payload = fh.read()
+        except OSError:
+            continue
+        if not payload or payload == last:
+            continue
+        try:
+            commit_files([{"key": "file",
+                           "value": {"path": ACC_STATE_PATH, "encoding": "base64",
+                                     "content": base64.b64encode(payload).decode("ascii")}}],
+                         "acc: users")
+            last = payload
+        except Exception as exc:      # noqa: BLE001
+            say("قسم الحساب save:", exc)
 
 
 def react(chat_id, message_id, emoji):
@@ -1455,6 +1529,8 @@ def home_keyboard(admin=False):
     rows = two_per_row([{"text": section["label"], "callback_data": "sec:" + section["key"]}
                         for section in MENU])
     rows.append([ALL_BUTTON])
+    if acc_bridge is not None:
+        rows.append([acc_bridge.account_button()])
     rows.append([CONTACT_BUTTON, ADD_BUTTON])
     if admin:
         rows.append([ADMIN_BUTTON])
@@ -1537,6 +1613,10 @@ GATE_GROUP_URL = "https://t.me/" + GATE_GROUP.lstrip("@")
 GATE_TARGET = 3
 GATE_STATE_PATH = "gate/state.json"
 GATE_LOCAL = os.path.join(os.path.dirname(os.path.abspath(__file__)), "gate_state.json")
+
+# ملف قسم الحساب والدعوات: محلي + نسخة على الداتاسيت عشان تعيش بعد الريستارت
+ACC_STATE_PATH = "gate/acc_users.json"
+ACC_LOCAL = os.path.join(os.path.dirname(os.path.abspath(__file__)), "acc_users.json")
 GATE_CACHE = 300        # ثانية قبل ما نسأل تيليجرام تاني على العضوية
 GATE_ADMINS = {7210224752}
 GATE = {"loaded": False, "users": {}, "allowed": [], "paid": [], "bot": "",
@@ -3593,12 +3673,14 @@ def handle_callback(cb):
     user = cb.get("from") or {}
     user_id = user.get("id")
     cb_id = cb.get("id")
-    if cb_id:
+    data = (cb.get("data") or "").strip()
+    # أزرار قسم الحساب بتجاوب بنفسها (بتطّلع تنبيهات)، فمش بنسبقها
+    acc_own = acc_bridge is not None and acc_bridge.is_own_callback(data)
+    if cb_id and not acc_own:
         try:
             api("answerCallbackQuery", callback_query_id=cb_id)
         except Exception as exc:
             say("answerCallbackQuery:", exc)
-    data = (cb.get("data") or "").strip()
     message = cb.get("message") or {}
     chat_id = (message.get("chat") or {}).get("id") or OWNER_ID or user_id
     message_id = message.get("message_id")
@@ -3608,6 +3690,13 @@ def handle_callback(cb):
         return gate_check(chat_id, user)
     # ===== ميدو: أزرار الأقسام الجديدة + إظهار/إخفاء الأقسام للأدمن =====
     if mido_callback(data, chat_id, user_id, message_id, admin, user):
+        return
+    # ===== قسم الحساب والدعوات: أزرار acc_* و kpanel_* =====
+    if acc_own:
+        try:
+            acc_bridge.handle_callback(cb)
+        except Exception as exc:      # noqa: BLE001
+            say("قسم الحساب زرار:", exc)
         return
     if data.startswith("adm:"):
         if not gate_admin(user):
@@ -3737,6 +3826,16 @@ def handle(msg):
     admin = is_admin(user_id)
     text = (msg.get("text") or "").strip()
     remember_user(user)
+
+    # ===== قسم الحساب والدعوات: أوامره (قبل بوابة الاشتراك بتاعتنا) =====
+    if acc_bridge is not None and acc_bridge.ready() and text.startswith("/"):
+        handler = acc_bridge.command_handler(text)
+        if handler is not None:
+            try:
+                acc_bridge.handle_command(msg, handler)
+            except Exception as exc:      # noqa: BLE001
+                say("قسم الحساب:", exc)
+            return
     if not admin:
         # بوابة الاشتراك: الجروب + ٣ دعوات، وبعدها البوت يفتح
         if gate_block(chat_id, user, text):
@@ -3767,6 +3866,13 @@ def handle(msg):
 
 
     # ===== ميدو: ملف لخدمة شغالة، أو رد على سؤال، أو كلام للمساعد الذكي =====
+    # قسم الحساب بياخد النص الأول لو هو مستني رد (كود تفعيل مثلًا)
+    if text and acc_bridge is not None and acc_bridge.ready():
+        try:
+            if acc_bridge.handle_text(msg):
+                return
+        except Exception as exc:      # noqa: BLE001
+            say("قسم الحساب نص:", exc)
     if mido_file(msg, chat_id, user_id):
         return
     if text and mido_message(msg, chat_id, user, text, admin):
@@ -3786,6 +3892,12 @@ def handle(msg):
     rest = rest.strip()
 
     if cmd == "/start":
+        # قسم الحساب: تسجيل الدخول وربط لينك الدعوة لو جاي من ref_...
+        if acc_bridge is not None and acc_bridge.ready():
+            try:
+                acc_bridge.on_start(msg)
+            except Exception as exc:      # noqa: BLE001
+                say("قسم الحساب start:", exc)
         photo = start_photo()
         if photo:
             try:
@@ -6238,6 +6350,29 @@ def main():
             time.sleep(3600)
 
     set_commands()
+
+    # قسم الحساب والدعوات (account_panel) على نفس عميل تيليجرام بتاعنا
+    if acc_bridge is not None:
+        acc_pull()
+        try:
+            acc_bridge.setup(
+                send=lambda chat_id, text, kb, html: send(
+                    chat_id, text, keyboard=kb, markdown_html=html),
+                edit=_acc_edit,
+                answer=_acc_answer,
+                member=_acc_member,
+                photo=lambda chat_id, photo, caption, kb: send_photo(
+                    chat_id, photo, caption, kb),
+                owner_id=OWNER_ID or None,
+                store_path=ACC_LOCAL,
+                me=lambda: api("getMe"),
+            )
+            say("قسم الحساب والدعوات اتظبط.")
+            threading.Thread(target=acc_watch, daemon=True).start()
+        except Exception as exc:      # noqa: BLE001
+            say("قسم الحساب والدعوات مش اتظبط:", exc)
+    elif _ACC_ERROR is not None:
+        say("قسم الحساب والدعوات مش متاح:", _ACC_ERROR)
 
     # سكريبتات البوت بتتحفظ في الداتاسيت في الخلفية، عشان الويبهوك مايتأخرش
     threading.Thread(target=seed_builtin_scripts, daemon=True).start()
