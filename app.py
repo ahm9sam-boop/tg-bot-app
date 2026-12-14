@@ -72,7 +72,7 @@ except Exception:      # لو السيرفر مفيهوش بيانات توقي�
     CAIRO_TZ = datetime.timezone(datetime.timedelta(hours=2))
 
 # بصمة النسخة: بتظهر على /version عشان نتأكد إن النشر وصل
-VERSION = "clean-ui-2"
+VERSION = "clean-ui-3"
 
 TIMEOUT = 60          # أقصى مدة لتشغيل السكريبت (ثانية)
 # سكريبتات محتاجة وقت أطول (بتشتغل خطوة خطوة وبتبعت تقدمها)
@@ -3473,13 +3473,15 @@ def send_with_scripts(chat_id, text, markdown_html=False):
     send(chat_id, text, keyboard=home_keyboard(True), markdown_html=markdown_html)
 
 
-# ================== بوابة الاشتراك ==================
+# ================== بوابة العضوية ==================
 # صاحب البوت وأي حد في قائمة الصلاحيات بيدخلوا على طول.
-# أي حد تاني: لازم يكون عضو في الجروب، ويجيب ٣ من صحابه يدخلوا من لينكه.
+# أي حد تاني: لازم يكون عضو في القناتين. مفيش دعوات ومفيش عدّاد بيمنع حد.
 
-GATE_GROUP = (os.environ.get("GATE_GROUP") or "@Quero0000").strip()
-GATE_GROUP_URL = "https://t.me/" + GATE_GROUP.lstrip("@")
-GATE_TARGET = 3
+GATE_CHANNELS = [part.strip() for part in
+                 re.split(r"[,\s]+", os.environ.get("GATE_CHANNELS") or "")
+                 if part.strip()]
+if not GATE_CHANNELS:
+    GATE_CHANNELS = ["@xiIlfsu", "@Quero0000"]
 GATE_STATE_PATH = "gate/state.json"
 GATE_LOCAL = os.path.join(os.path.dirname(os.path.abspath(__file__)), "gate_state.json")
 
@@ -3488,13 +3490,13 @@ ACC_STATE_PATH = "gate/acc_users.json"
 ACC_LOCAL = os.path.join(os.path.dirname(os.path.abspath(__file__)), "acc_users.json")
 GATE_CACHE = 300        # ثانية قبل ما نسأل تيليجرام تاني على العضوية
 GATE_ADMINS = {7210224752}
+GATE_EXEMPT = {123679730}      # صاحب البوت: بيدخل من غير أي شرط
 GATE = {"loaded": False, "users": {}, "allowed": [], "paid": [], "bot": "",
         "pending": {}}
+GATE_MEMBERS = {}       # user_id -> {"ts": وقت الفحص, "states": {}, "reasons": {}}
 AR_DIGITS = str.maketrans("0123456789", "\u0660\u0661\u0662\u0663\u0664\u0665\u0666\u0667\u0668\u0669")
 
-JOIN_BUTTON = {"text": "\U0001F6AA انضم للجروب", "url": GATE_GROUP_URL}
-CHECK_BUTTON = {"text": "\u2705 تحقق", "callback_data": "gate:check"}
-REFRESH_BUTTON = {"text": "\U0001F504 تحديث", "callback_data": "gate:check"}
+CHECK_BUTTON = {"text": "\u2705 تحققت", "callback_data": "gate:check"}
 ADMIN_BUTTON = {"text": "\U0001F465 الصلاحيات", "callback_data": "adm:list"}
 
 
@@ -3610,133 +3612,136 @@ def gate_record(user_id):
     return rec, False
 
 
-def gate_ref(text):
-    """لينك الدعوة بيوصل في /start ref_123."""
-    parts = (text or "").split()
-    if not parts or not parts[0].lower().startswith("/start"):
-        return 0
-    for part in parts[1:]:
-        if part.lower().startswith("ref_"):
-            num = part[4:].strip()
-            if num.isdigit():
-                return int(num)
-    return 0
+def gate_exempt(user):
+    """صاحب البوت أو الأدمن: بيعدّي من غير فحص عضوية."""
+    uid = (user or {}).get("id") if isinstance(user, dict) else user
+    try:
+        uid = int(uid or 0)
+    except (TypeError, ValueError):
+        uid = 0
+    if not uid:
+        return False
+    return uid in GATE_EXEMPT or gate_admin(user)
 
 
-def gate_member(user_id, force=False):
-    """True عضو، False مش عضو، None مش عارفين (تيليجرام مردّش)."""
-    rec, _fresh = gate_record(user_id)
+def gate_states(user_id, force=False):
+    """حالة العضوية في كل قناة: (states, reasons, من الكاش؟).
+
+    states[القناة] = True عضو / False مش عضو / None مش قادرين نقرا.
+    """
+    uid = int(user_id)
     now = int(time.time())
-    checked = int(rec.get("checked") or 0)
-    if not force and checked and now - checked < GATE_CACHE:
-        return bool(rec.get("member"))
-    try:
-        info = api("getChatMember", chat_id=GATE_GROUP, user_id=int(user_id)) or {}
-    except Exception as exc:
-        say("getChatMember:", exc)
-        return None
-    status = info.get("status") or ""
-    joined = status in ("creator", "administrator", "member") or (
-        status == "restricted" and bool(info.get("is_member")))
-    rec["member"] = bool(joined)
-    rec["checked"] = now
-    return bool(joined)
-
-
-def gate_invites(user_id):
-    rec = GATE["users"].get(str(user_id)) or {}
-    return len(rec.get("invited") or [])
-
-
-def gate_credit(user_id, rec):
-    """لو المستخدم ده جه من لينك حد، بنحسبه لصاحبه مرة واحدة بس."""
-    if rec.get("credited") or not rec.get("member"):
-        return
-    ref = int(rec.get("ref") or 0)
-    if not ref or ref == int(user_id) or str(ref) not in GATE["users"]:
-        rec["credited"] = True     # مش هيتحسب لحد، مش محتاجين نحاول تاني
-        return
-    inviter = GATE["users"][str(ref)]
-    invited = inviter.get("invited") or []
-    if int(user_id) not in invited:
-        invited.append(int(user_id))
-    inviter["invited"] = invited
-    rec["credited"] = True
-    gate_save()
-    if len(invited) == GATE_TARGET:
+    cached = GATE_MEMBERS.get(uid)
+    if not force and cached and now - int(cached.get("ts") or 0) < GATE_CACHE:
+        states = dict(cached.get("states") or {})
+        if set(states) == set(GATE_CHANNELS):
+            return states, dict(cached.get("reasons") or {}), True
+    states, reasons = {}, {}
+    for channel in GATE_CHANNELS:
         try:
-            send(ref, "✅ <b>البوت اتفتح لك</b>\n"
-                      "%s من صحابك دخلوا من لينكك. اختار القسم اللي تحبه."
-                 % ar_num(GATE_TARGET),
-                 keyboard=home_keyboard(), markdown_html=True)
-        except Exception as exc:
-            say("gate unlock msg:", exc)
+            info = api("getChatMember", chat_id=channel, user_id=uid) or {}
+        except Exception as exc:      # noqa: BLE001
+            states[channel] = None
+            reasons[channel] = str(exc) or exc.__class__.__name__
+            say("بوابة: فحص فشل | user=%s | %s | %s" % (uid, channel, reasons[channel]))
+            continue
+        status = str(info.get("status") or "").strip().lower()
+        if status in ("creator", "administrator", "member"):
+            states[channel] = True
+        elif status == "restricted":
+            states[channel] = bool(info.get("is_member"))
+        else:
+            states[channel] = False
+    GATE_MEMBERS[uid] = {"ts": now, "states": dict(states), "reasons": dict(reasons)}
+    return states, reasons, False
 
 
-def gate_username():
-    """اسم البوت، عشان نبني لينك الدعوة."""
-    if GATE["bot"]:
-        return GATE["bot"]
-    try:
-        me = api("getMe") or {}
-        GATE["bot"] = (me.get("username") or "").strip()
-    except Exception as exc:
-        say("getMe:", exc)
-    if not GATE["bot"]:
-        GATE["bot"] = (os.environ.get("BOT_USERNAME") or "").strip()
-    return GATE["bot"]
+def gate_state_text(state, reason=""):
+    """نص حالة القناة للوج."""
+    if state is True:
+        return "عضو"
+    if state is False:
+        return "مش عضو"
+    return "مش معروف (%s)" % (reason or "مفيش رد من تيليجرام")
 
 
-def gate_link(user_id):
-    bot = gate_username()
-    if not bot:
-        return ""
-    return "https://t.me/%s?start=ref_%s" % (bot, int(user_id))
+def gate_log(user_id, states, reasons, decision, where=""):
+    """سطر واحد لكل فحص: الآيدي، حالة كل قناة، والقرار."""
+    parts = ["%s=%s" % (channel, gate_state_text(states.get(channel),
+                                                 reasons.get(channel, "")))
+             for channel in GATE_CHANNELS]
+    line = "بوابة: user=%s | %s | القرار=%s" % (user_id, " | ".join(parts), decision)
+    if where:
+        line += " | %s" % where
+    say(line)
 
 
-def gate_share_url(user_id):
-    """لينك بيفتح شيت المشاركة بتاع تيليجرام."""
-    link = gate_link(user_id)
-    if not link:
-        return ""
-    text = "ادخل البوت من اللينك ده وجربه"
-    return ("https://t.me/share/url?url=%s&text=%s"
-            % (urllib.parse.quote(link, safe=""), urllib.parse.quote(text, safe="")))
+def gate_allowed_states(states):
+    """عضو في كل القناتين؟"""
+    return all(states.get(channel) is True for channel in GATE_CHANNELS)
 
 
-def gate_group_card():
-    return ("\U0001F512 <b>البوت لأعضاء جروب كيرو</b>\n"
-            "ادخل الجروب الأول، وبعدها اضغط «تحقق».")
+def gate_channel_url(channel):
+    name = str(channel or "").strip().lstrip("@")
+    return "https://t.me/" + name
 
 
-def gate_group_keyboard():
-    return {"inline_keyboard": [[JOIN_BUTTON], [CHECK_BUTTON]]}
+def gate_join_card():
+    """شاشة الانضمام: القناتين بس، ومفيش أي حاجة تانية."""
+    lines = ["\U0001F512 <b>لازم تشترك الأول</b>",
+             "علشان البوت يشتغل، اشترك في القناتين دول:"]
+    for channel in GATE_CHANNELS:
+        lines.append("\u2022 %s" % channel)
+    lines.append("بعد ما تشترك اضغط «\u2705 تحققت».")
+    return "\n".join(lines)
 
 
-def gate_share_card(user_id):
-    return ("\U0001F381 <b>خطوة كمان وتفتح البوت</b>\n"
-            "التقدّم: %s من %s\n"
-            "ابعت لينكك لصحابك، وكل واحد يدخل من اللينك وينضم للجروب بيتحسب لك."
-            % (ar_num(gate_invites(user_id)), ar_num(GATE_TARGET)))
-
-
-def gate_share_keyboard(user_id):
-    rows = []
-    share = gate_share_url(user_id)
-    if share:
-        rows.append([{"text": "\U0001F4E4 شارك اللينك", "url": share}])
-    rows.append([REFRESH_BUTTON])
+def gate_join_keyboard():
+    rows = [[{"text": "\U0001F4E3 " + channel, "url": gate_channel_url(channel)}]
+            for channel in GATE_CHANNELS]
+    rows.append([CHECK_BUTTON])
     return {"inline_keyboard": rows}
 
 
+def gate_screen(chat_id, user_id=None):
+    """بنسجّل السبب في اللوج لو مش عارفين العضوية، وبعدها شاشة الانضمام."""
+    send(chat_id, gate_join_card(), keyboard=gate_join_keyboard(),
+         markdown_html=True)
+
+
+def membership_gate(chat_id, user, where="رسالة"):
+    """بوابة العضوية: بتشتغل قبل أي هاندلر (رسالة، أمر، زرار، ملف، /start).
+
+    مش عضو في القناتين -> شاشة الانضمام بس. ومش قادرين نقرا العضوية ->
+    نفس الشاشة والسبب في اللوج. بترجع True لو منعت الرسالة.
+    """
+    user_id = (user or {}).get("id")
+    if not user_id:
+        return False
+    if gate_exempt(user):
+        say("بوابة: user=%s | استثناء صاحب البوت/الأدمن | القرار=مسموح | %s"
+            % (user_id, where))
+        return False
+    states, reasons, cached = gate_states(user_id)
+    allowed = gate_allowed_states(states)
+    gate_log(user_id, states, reasons,
+             ("مسموح" if allowed else "ممنوع") + (" (من الكاش)" if cached else ""),
+             where)
+    if allowed:
+        return False
+    gate_screen(chat_id, user_id)
+    return True
+
+
 def gate_open(user):
-    """البوت فتح للمستخدم ده ولا لأ."""
-    if gate_admin(user):
+    """البوت فتح للمستخدم ده ولا لأ (من غير ما نبعت حاجة)."""
+    if gate_exempt(user):
         return True
-    user_id = user.get("id") if isinstance(user, dict) else user
-    gate_load()
-    rec = GATE["users"].get(str(user_id)) or {}
-    return bool(rec.get("member")) and gate_invites(user_id) >= GATE_TARGET
+    user_id = (user or {}).get("id") if isinstance(user, dict) else user
+    if not user_id:
+        return False
+    states, _reasons, _cached = gate_states(user_id)
+    return gate_allowed_states(states)
 
 
 def gate_welcome(chat_id, user):
@@ -3752,56 +3757,21 @@ def gate_welcome(chat_id, user):
          markdown_html=True)
 
 
-def gate_screen(chat_id, user_id):
-    """شاشة البوابة المناسبة: الجروب، أو عدّاد الدعوات."""
-    if gate_member(user_id):
-        send(chat_id, gate_share_card(user_id),
-             keyboard=gate_share_keyboard(user_id), markdown_html=True)
-    else:
-        send(chat_id, gate_group_card(),
-             keyboard=gate_group_keyboard(), markdown_html=True)
-
-
-def gate_block(chat_id, user, text):
-    """بيرجع True لو البوابة مسكت الرسالة (يعني منكملش على البوت)."""
-    user_id = (user or {}).get("id")
-    if not user_id or gate_admin(user):
-        return False
-    start = (text or "").strip().lower().startswith("/start")
-    gate_load()
-    rec, fresh = gate_record(user_id)
-    ref = gate_ref(text)
-    if fresh and ref:
-        rec["ref"] = ref
-    joined = gate_member(user_id, force=start)
-    if joined:
-        gate_credit(user_id, rec)
-    if joined and gate_invites(user_id) >= GATE_TARGET:
-        return False
-    gate_screen(chat_id, user_id)
-    return True
-
-
 def gate_check(chat_id, user):
-    """زرار «تحقق»: بنسأل تيليجرام تاني ونوريه اللي بعده."""
+    """زرار «تحققت»: بنسأل تيليجرام تاني، وندخّله لو بقى عضو في القناتين."""
     user_id = (user or {}).get("id")
     if not user_id:
         return
-    if gate_admin(user):
+    if gate_exempt(user):
+        say("بوابة: user=%s | استثناء صاحب البوت/الأدمن | القرار=مسموح | تحققت"
+            % user_id)
         return gate_welcome(chat_id, user)
-    gate_load()
-    rec, _fresh = gate_record(user_id)
-    joined = gate_member(user_id, force=True)
-    if joined:
-        gate_credit(user_id, rec)
-    if not joined:
-        return send(chat_id, "لسه مش شايفك في الجروب.\n"
-                             "ادخل من الزرار الأول وبعدها اضغط «تحقق».",
-                    keyboard=gate_group_keyboard())
-    if gate_invites(user_id) >= GATE_TARGET:
+    states, reasons, _cached = gate_states(user_id, force=True)
+    allowed = gate_allowed_states(states)
+    gate_log(user_id, states, reasons, "مسموح" if allowed else "ممنوع", "تحققت")
+    if allowed:
         return gate_welcome(chat_id, user)
-    send(chat_id, gate_share_card(user_id), keyboard=gate_share_keyboard(user_id),
-         markdown_html=True)
+    gate_screen(chat_id, user_id)
 
 
 # ================== المستخدمين (للأدمن بس) ==================
@@ -5629,8 +5599,12 @@ def handle_callback(cb):
     message_id = message.get("message_id")
     admin = is_admin(user_id)
     remember_user(user)
+    # زرار «تحققت» بيفحص من جديد، فبييجي قبل البوابة عشان اللي اشترك للتو يعدّي
     if data == "gate:check":
         return gate_check(chat_id, user)
+    # ===== بوابة العضوية: قبل أي زرار =====
+    if membership_gate(chat_id, user, "زرار " + (data[:24] or "-")):
+        return
     # ===== ميدو: أزرار الأقسام الجديدة + إظهار/إخفاء الأقسام للأدمن =====
     if mido_callback(data, chat_id, user_id, message_id, admin, user):
         return
@@ -5790,7 +5764,11 @@ def handle(msg):
     text = (msg.get("text") or "").strip()
     remember_user(user)
 
-    # ===== قسم الحساب والدعوات: أوامره (قبل بوابة الاشتراك بتاعتنا) =====
+    # ===== بوابة العضوية: قبل أي هاندلر (رسالة، أمر، ملف، /start) =====
+    if membership_gate(chat_id, user, "رسالة"):
+        return
+
+    # ===== قسم الحساب والدعوات: أوامره =====
     if acc_bridge is not None and acc_bridge.ready() and text.startswith("/"):
         handler = acc_bridge.command_handler(text)
         if handler is not None:
@@ -5799,11 +5777,6 @@ def handle(msg):
             except Exception as exc:      # noqa: BLE001
                 say("قسم الحساب:", exc)
             return
-    if not admin:
-        # بوابة الاشتراك: الجروب + ٣ دعوات، وبعدها البوت يفتح
-        if gate_block(chat_id, user, text):
-            return
-
     # فيه سؤال من السكريبت مستني رد: الرسالة دي هي الإجابة
     if SESSION["active"] and SESSION["waiting"] and chat_id == SESSION["chat_id"]:
         low = text.lower()
