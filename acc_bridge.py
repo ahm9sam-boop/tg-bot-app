@@ -204,13 +204,12 @@ def set_catalog(menu, available=None):
                 if available is not None and name not in available:
                     continue
                 entries.append(("\U0001F9E9", label, "run:" + name[:56]))
-        if not entries and sec_key:
-            entries = [("\U0001F9E9" if sec_key == "platform" else "\U0001F310",
-                        str(section.get("label") or sec_key), "sec:" + sec_key)]
         if sec_key == "platform":
+            if not entries:
+                entries = [("\U0001F9E9", str(section.get("label") or sec_key), "sec:" + sec_key)]
             platforms = entries
-        else:
-            services = entries
+        elif entries:
+            services.extend(entries)
     if platforms:
         panel.PLATFORMS = platforms
     if services:

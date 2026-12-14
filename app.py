@@ -828,6 +828,1449 @@ if __name__ == "__main__":
     except Exception as problem:
         print("\nحصل خطأ مش متوقع: %s" % str(problem)[:200])
 ''',
+    "vf_quota_check": r'''#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""كشف باقي باقة الإنترنت على فودافون مصر.
+
+سكربت واحد بيشتغل لوحده، من غير أي ملفات مساعدة.
+المنطق متجمّع من مشروع grimpy/ispapi العام على جيتهب
+(providers/vodafoneegypt.py) ومكتوب بالشكل اللي بوتك بيشغّل بيه السكربتات.
+
+محتاج: رقم الموبايل (010/011/012/015) وباسورد حساب My Vodafone
+ناتج: المتبقي والمستخدم ونسبة الاستهلاك وتاريخ التجديد.
+"""
+
+import json
+import os
+import re
+import sys
+from datetime import datetime
+
+try:
+    import requests
+except Exception:
+    print("محتاج مكتبة requests. شغّل الأمر: pip install requests")
+    sys.exit(0)
+
+TIMEOUT = 15
+SITE = "https://web.vodafone.com.eg"
+LOGIN = SITE + "/services/security/oauth/oauth/token"
+QUOTA = SITE + "/services/mi/getQuota"
+
+HERE = os.path.dirname(os.path.abspath(__file__)) if "__file__" in globals() else "."
+CREDS = os.path.join(HERE, "vf_quota_creds.json")
+
+
+class Fail(Exception):
+    """خطأ بنعرضه للمستخدم بالعربي بدل ما السكربت يقع."""
+
+
+def normalize(number):
+    """بيخلي الرقم أرقام بس ويبدأ بـ 01، ويشيل +20 لو اتكتبت."""
+    digits = re.sub(r"\D", "", number or "")
+    if digits.startswith("0020"):
+        digits = digits[4:]
+    elif digits.startswith("20") and len(digits) >= 11:
+        digits = digits[2:]
+    if digits and not digits.startswith("0") and len(digits) in (9, 10):
+        digits = "0" + digits
+    return digits
+
+
+def ask(text):
+    try:
+        return input(text + " ").strip()
+    except EOFError:
+        raise Fail("مفيش إدخال.")
+
+
+def fmt_num(value):
+    try:
+        number = float(str(value).replace(",", ""))
+    except (TypeError, ValueError):
+        return str(value)
+    if abs(number - round(number)) < 0.05:
+        return str(int(round(number)))
+    return ("%.1f" % number).rstrip("0").rstrip(".")
+
+
+def to_gb(value):
+    """فودافون بترجّع الرقم من غير ما تقول الوحدة. بنقسّم على أساس إنه
+    كيلو بايت، وميجا بايت، أو جيجا حسب حجم الرقم (الفرق بينهم 1000×)."""
+    try:
+        number = float(str(value).replace(",", ""))
+    except (TypeError, ValueError):
+        return None, ""
+    if number <= 0:
+        return 0.0, "جيجا"
+    if number >= 100000:
+        return number / (1024.0 * 1024.0), "جيجا"
+    if number >= 1000:
+        return number / 1024.0, "جيجا"
+    return number, "جيجا"
+
+
+def fmt_date(text):
+    if not text:
+        return ""
+    for pattern in ("%d-%b-%y", "%d-%b-%Y", "%Y-%m-%d", "%d/%m/%Y", "%d-%m-%Y"):
+        try:
+            return datetime.strptime(str(text).strip(), pattern).strftime("%d/%m/%Y")
+        except ValueError:
+            continue
+    return str(text)
+
+
+def headers():
+    return {
+        "Accept": "application/json, text/plain, */*",
+        "Accept-Language": "ar,en-US;q=0.9,en;q=0.8",
+        "Origin": SITE,
+        "Referer": SITE + "/en/redmanagement",
+        "User-Agent": ("Mozilla/5.0 (Linux; Android 12) AppleWebKit/537.36 "
+                       "(KHTML, like Gecko) Chrome/125.0.0.0 Mobile Safari/537.36"),
+    }
+
+
+def login(session, number, password):
+    payload = {
+        "username": number,
+        "password": password,
+        "grant_type": "password",
+        "client_id": "my-trusted-client",
+        "client_secret": "secret",
+    }
+    head = headers()
+    head["api-host"] = "token"
+    head["Content-Type"] = "application/x-www-form-urlencoded"
+    try:
+        response = session.post(LOGIN, data=payload, headers=head, timeout=TIMEOUT)
+    except requests.exceptions.Timeout:
+        raise Fail("سيرفر فودافون ماردّش. جرّب تاني بعد شوية.")
+    except requests.exceptions.RequestException:
+        raise Fail("مش قادر أوصل لسيرفر فودافون. اتأكد إن النت شغال.")
+
+    if response.status_code in (400, 401, 403):
+        raise Fail("الرقم أو الباسورد غلط. (HTTP %s)" % response.status_code)
+    if response.status_code != 200:
+        raise Fail("فودافون رفضت الدخول (HTTP %s)." % response.status_code)
+    try:
+        data = response.json()
+    except Exception:
+        raise Fail("فودافون رجّعت رد غير مفهوم في الدخول.")
+    token = data.get("access_token")
+    if not token:
+        reason = data.get("error_description") or data.get("error") or ""
+        raise Fail("فودافون مارجّعتش توكن.%s" % (" " + str(reason) if reason else ""))
+    session.headers["access-token"] = token
+    session.headers["msisdn"] = number
+    return data
+
+
+def get_quota(session, number):
+    head = headers()
+    head["api-host"] = "MobileInternetHost"
+    try:
+        response = session.post(QUOTA, json={"msisdn": number}, headers=head, timeout=TIMEOUT)
+    except requests.exceptions.RequestException:
+        raise Fail("مش قادر أوصل لسيرفر فودافون عشان أجيب الباقة.")
+
+    if response.status_code in (401, 403):
+        raise Fail("فودافون رفضت قراءة الباقة بهذا الحساب (HTTP %s)." % response.status_code)
+    if response.status_code != 200:
+        raise Fail("فودافون رفضت طلب الباقة (HTTP %s)." % response.status_code)
+    try:
+        data = response.json()
+    except Exception:
+        raise Fail("فودافون رجّعت رد غير مفهوم في الباقة.")
+
+    renew = ""
+    packages = data.get("quotaDTO") or []
+    for package in packages:
+        if isinstance(package, dict):
+            renew = fmt_date(package.get("renewalDate"))
+            if renew:
+                break
+
+    total = data.get("totalBalance")
+    used = data.get("totalConsumption")
+    if total in (None, "") and used in (None, ""):
+        raise Fail("فودافون مارجّعتش أرقام الباقة. يمكن الخط مش عليه باقة إنترنت.")
+
+    total_gb, unit = to_gb(total)
+    used_gb, _ = to_gb(used)
+    remain_gb = None
+    if total_gb is not None and used_gb is not None:
+        remain_gb = max(total_gb - used_gb, 0.0)
+
+    return {"total": total_gb, "used": used_gb, "remain": remain_gb,
+            "unit": unit, "renew": renew}
+
+
+def show(result, number):
+    lines = ["تم ✅", "الرقم: %s" % number]
+    unit = result.get("unit") or "جيجا"
+    if result.get("remain") is not None and result.get("total") is not None:
+        lines.append("المتبقي: %s من %s %s"
+                     % (fmt_num(result["remain"]), fmt_num(result["total"]), unit))
+    elif result.get("total") is not None:
+        lines.append("الباقة: %s %s" % (fmt_num(result["total"]), unit))
+    if result.get("used") is not None:
+        text = "المستخدم: %s %s" % (fmt_num(result["used"]), unit)
+        total = result.get("total")
+        try:
+            if total:
+                text += " (%s%%)" % fmt_num(float(result["used"]) / float(total) * 100)
+        except (TypeError, ValueError, ZeroDivisionError):
+            pass
+        lines.append(text)
+    if result.get("renew"):
+        lines.append("التجديد: %s" % result["renew"])
+    print("\n".join(lines))
+
+
+def load_creds():
+    try:
+        with open(CREDS, "r", encoding="utf-8") as handle:
+            data = json.load(handle)
+        if data.get("number") and data.get("password"):
+            return data["number"], data["password"]
+    except (IOError, ValueError):
+        pass
+    return None, None
+
+
+def save_creds(number, password):
+    try:
+        with open(CREDS, "w", encoding="utf-8") as handle:
+            json.dump({"number": number, "password": password}, handle)
+        print("حفظت الرقم والباسورد في ملف %s جنب السكربت." % os.path.basename(CREDS))
+    except IOError:
+        pass
+
+
+def main():
+    number, password = load_creds()
+    saved = bool(number)
+    if not saved:
+        number = normalize(ask("اكتب رقم فودافون (زي 01012345678):"))
+        if not number.isdigit() or len(number) != 11 or not number.startswith("01"):
+            raise Fail("الرقم مش شكله صح. لازم 11 رقم ويبدأ بـ 01.")
+        password = ask("اكتب باسورد My Vodafone:")
+        if not password:
+            raise Fail("من غير باسورد مش هعرف أدخل.")
+
+    session = requests.Session()
+    login(session, number, password)
+    result = get_quota(session, number)
+    show(result, number)
+
+    # البوت مبيحفظش بيانات دخول في أي ملف — كل مرة بيسأل من جديد.
+    print("مش بحفظ الباسورد في أي ملف — هسألك تاني المرة الجاية.")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Fail as problem:
+        print("مش هينفع: %s" % problem)
+    except KeyboardInterrupt:
+        print("اتوقف.")
+    except Exception as problem:
+        print("حصل خطأ مش متوقع: %s" % str(problem)[:200])
+''',
+    "vf_line_report": r'''#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""تقرير خط فودافون كامل من موقع My Vodafone نفسه.
+
+سكربت واحد بيشتغل لوحده، من غير أي ملفات مساعدة.
+المسارات والمنطق متجمّعين من مشروع karimawi/Klue العام على جيتهب
+(crates/klue-core/src/carriers/vodafone.rs، آخر تحديث ديسمبر 2026)،
+ومكتوب بالشكل اللي بوتك بيشغّل بيه السكربتات.
+
+محتاج: رقم فودافون (010/011/012/015) وباسورد حساب My Vodafone
+ناتج: اسم صاحب الخط، نوع الخط، الباقة، الرصيد، المديونية، تاريخ التجديد،
+      الإنترنت والفليكس والدقائق والرسائل المتبقي، ملخّص المكالمات،
+      وآخر عمليات الشحن.
+
+ملحوظة: ده قراءة بس. مفيش شراء ولا تفعيل ولا خصم رصيد.
+"""
+
+import base64
+import json
+import re
+import sys
+
+try:
+    import requests
+except Exception:
+    print("محتاج مكتبة requests. شغّل الأمر: pip install requests")
+    sys.exit(0)
+
+TIMEOUT = 20
+BASE = "https://web.vodafone.com.eg"
+OIDC = BASE + "/auth/realms/vf-realm/protocol/openid-connect"
+REDIRECT_URI = BASE + "/ar/KClogin"
+HTML_ACCEPT = ("text/html,application/xhtml+xml,application/xml;q=0.9,"
+               "image/webp,image/apng,*/*;q=0.8")
+BROWSER_UA = ("Mozilla/5.0 (Linux; Android 12) AppleWebKit/537.36 "
+              "(KHTML, like Gecko) Chrome/125.0.0.0 Mobile Safari/537.36")
+
+MONEY_UNITS = ("PT", "PTS", "PIASTER", "PIASTERS", "PIASTRES", "MONEY")
+
+
+class Fail(Exception):
+    """خطأ بنعرضه بالعربي بدل ما السكربت يقع."""
+
+
+def ask(text):
+    try:
+        return input(text + " ").strip()
+    except EOFError:
+        raise Fail("مفيش إدخال. شغّل السكربت من البوت واكتب البيانات.")
+
+
+def normalize(number):
+    """بيخلي الرقم أرقام بس ويبدأ بـ 01، ويشيل +20 لو اتكتبت."""
+    digits = re.sub(r"\D", "", number or "")
+    if digits.startswith("0020"):
+        digits = digits[4:]
+    elif digits.startswith("20") and len(digits) >= 11:
+        digits = digits[2:]
+    if digits and not digits.startswith("0") and len(digits) in (9, 10):
+        digits = "0" + digits
+    return digits
+
+
+def blocked_hint():
+    return ("الظاهر الاتصال جاي من بره مصر، وفودافون بترفض الدخول كده. "
+            "شغّل السكربت من موبايلك على خط مصري والـ VPN مقفول.")
+
+
+def browser_headers(extra=None):
+    head = {
+        "Accept": HTML_ACCEPT,
+        "Accept-Language": "en-US,en;q=0.9",
+        "User-Agent": BROWSER_UA,
+        "Origin": BASE,
+        "Referer": BASE,
+    }
+    if extra:
+        head.update(extra)
+    return head
+
+
+def dxl_headers(token, msisdn):
+    return {
+        "Accept": "application/json",
+        "Content-Type": "application/json",
+        "Accept-Language": "en-US,en;q=0.9",
+        "User-Agent": BROWSER_UA,
+        "Origin": BASE,
+        "Referer": REDIRECT_URI,
+        "Authorization": "Bearer %s" % token,
+        "msisdn": msisdn,
+        "clientId": "WebsiteConsumer",
+    }
+
+
+def call(session, method, url, what, **kwargs):
+    try:
+        if method == "GET":
+            return session.get(url, timeout=TIMEOUT, **kwargs)
+        return session.post(url, timeout=TIMEOUT, **kwargs)
+    except requests.exceptions.Timeout:
+        raise Fail("فودافون ماردّت على طلب %s. جرّب تاني بعد شوية." % what)
+    except requests.exceptions.RequestException:
+        raise Fail("مش قادر أوصل لموقع فودافون. اتأكد إن النت شغال.\n" + blocked_hint())
+
+
+def login_action(html):
+    """بيرجّع عنوان الفورم اللي فيه خانة الرقم والباسورد."""
+    form = re.search(r"<form[^>]*id\s*=\s*[\"']kc-form-login[\"'][^>]*>", html or "", re.I | re.S)
+    if not form:
+        return None
+    action = re.search(r"action\s*=\s*[\"']([^\"']+)[\"']", form.group(0), re.I | re.S)
+    if not action:
+        return None
+    return action.group(1).replace("&amp;", "&")
+
+
+def login_page_error(html):
+    text = re.search(r"<span[^>]*(?:id\s*=\s*[\"']input-error[\"']|kc-feedback-text)[^>]*>(.*?)</span>",
+                     html or "", re.I | re.S)
+    if not text:
+        return ""
+    clean = re.sub(r"<[^>]+>", "", text.group(1)).strip()
+    return clean
+
+
+def sign_in(number, password):
+    """دخول حساب My Vodafone ويرجّع التوكن وبيانات صاحب الخط."""
+    session = requests.Session()
+    state = base64.urlsafe_b64encode(bytes(str(number) + "state", "utf-8")).decode("ascii").rstrip("=")
+    auth_url = ("%s/auth?client_id=website&redirect_uri=%s&state=%s"
+                "&response_mode=query&response_type=code&scope=openid"
+                "&nonce=%s&kc_locale=en"
+                % (OIDC, requests.utils.quote(REDIRECT_URI, safe=""), state, state))
+
+    page = call(session, "GET", auth_url, "صفحة الدخول", headers=browser_headers(), allow_redirects=True)
+    action = login_action(page.text)
+    if not action:
+        if page.status_code in (401, 403) or "<html" in (page.text or "").lower():
+            raise Fail("فودافون رجّعت صفحة مش صفحة دخول.\n" + blocked_hint())
+        raise Fail("صفحة دخول فودافون مش زي المتوقع. يمكن الموقع اتغيّر.")
+
+    posted = call(session, "POST", action, "الدخول",
+                  data={"username": number, "password": password},
+                  headers=browser_headers({"Content-Type": "application/x-www-form-urlencoded"}),
+                  allow_redirects=False)
+    if posted.status_code not in (301, 302, 303):
+        reason = login_page_error(posted.text)
+        if reason and ("invalid" in reason.lower() or "password" in reason.lower()):
+            raise Fail("الرقم أو الباسورد غلط.")
+        if posted.status_code in (401, 403):
+            raise Fail("فودافون رفضت الدخول (كود %s).\n%s" % (posted.status_code, blocked_hint()))
+        raise Fail("الدخول مكملش. فودافون مارجّعتش تحويل للتوكن.")
+
+    location = posted.headers.get("Location", "")
+    code = ""
+    found = re.search(r"[?&]code=([^&]+)", location)
+    if found:
+        code = found.group(1)
+    if not code:
+        raise Fail("الرقم أو الباسورد غلط، أو الحساب مقفول. فودافون مارجّعتش كود دخول.")
+
+    token_response = call(session, "POST", OIDC + "/token", "التوكن",
+                          data={"code": code, "grant_type": "authorization_code",
+                                "client_id": "website", "redirect_uri": REDIRECT_URI},
+                          headers={"Accept": "*/*", "Origin": BASE, "Referer": REDIRECT_URI,
+                                   "User-Agent": BROWSER_UA,
+                                   "Content-Type": "application/x-www-form-urlencoded"})
+    try:
+        token_data = token_response.json()
+    except Exception:
+        raise Fail("فودافون مارجّعتش توكن مفهوم.")
+    access = token_data.get("access_token")
+    if not access:
+        raise Fail("فودافون ماردّتش توكن دخول. جرّب تاني.")
+    return session, access, claims(access)
+
+
+def claims(token):
+    """بيقرا بيانات صاحب الخط من جوه التوكن (من غير ما يتحقق من التوقيع)."""
+    try:
+        part = token.split(".")[1]
+        part += "=" * (-len(part) % 4)
+        data = json.loads(base64.urlsafe_b64decode(part.encode("ascii")).decode("utf-8"))
+    except Exception:
+        return {}
+    return data.get("userInfo") or {}
+
+
+def get_json(session, token, msisdn, url, what, extra=None):
+    head = dxl_headers(token, msisdn)
+    if extra:
+        head.update(extra)
+    response = call(session, "GET", url, what, headers=head)
+    if response.status_code in (401, 403):
+        raise Fail("فودافون رفضت قراءة %s (كود %s)." % (what, response.status_code))
+    if response.status_code != 200:
+        raise Fail("فودافون رفضت طلب %s (كود %s)." % (what, response.status_code))
+    try:
+        return response.json()
+    except Exception:
+        raise Fail("رد فودافون في %s مش مفهوم. يمكن الموقع اتغيّر." % what)
+
+
+def unit_of(units):
+    """بيرجّع (اسم الوحدة بالعربي، معامل التحويل)."""
+    name = (units or "").strip().upper()
+    if name in ("GB", "GBS", "GIGABYTE", "GIGABYTES"):
+        return "جيجا", 1.0
+    if name in ("MB", "MBS", "MEGABYTE", "MEGABYTES", "MEGA"):
+        return "ميجا", 1.0
+    if name in ("KB", "KBS"):
+        return "ميجا", 1.0 / 1024.0
+    if name in ("MIN", "MINS", "MINUTE", "MINUTES"):
+        return "دقيقة", 1.0
+    if name in ("SMS", "MESSAGE", "MESSAGES"):
+        return "رسالة", 1.0
+    if "FLEX" in name:
+        return "فليكس", 1.0
+    return "وحدة", 1.0
+
+
+def fmt_num(value):
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return str(value)
+    if abs(number - round(number)) < 0.05:
+        return str(int(round(number)))
+    return ("%.1f" % number).rstrip("0").rstrip(".")
+
+
+def fmt_money(value):
+    """فلوس بخانتين عشريتين لو محتاجة، من غير أصفار زيادة."""
+    try:
+        return ("%.2f" % float(value)).rstrip("0").rstrip(".")
+    except (TypeError, ValueError):
+        return str(value)
+
+
+def fmt_date(text):
+    if not text:
+        return ""
+    match = re.match(r"(\d{4})-(\d{2})-(\d{2})", str(text))
+    if match:
+        return "%s/%s/%s" % (match.group(3), match.group(2), match.group(1))
+    return str(text)[:16]
+
+
+def product_names(bucket):
+    product = bucket.get("product")
+    if isinstance(product, list):
+        return [p.get("name") for p in product if isinstance(p, dict) and p.get("name")]
+    if isinstance(product, dict) and product.get("name"):
+        return [product["name"]]
+    if bucket.get("name"):
+        return [bucket["name"]]
+    return []
+
+
+def read_report(report):
+    """بيقرا تقرير الاستهلاك: الباقة، الرصيد، المديونية، وكل باقة متبقية."""
+    rows = []
+    plan = ""
+    balance = None
+    owed = 0.0
+    renew = ""
+    start = ""
+
+    if not isinstance(report, list):
+        raise Fail("تقرير فودافون مش بالشكل المتوقع. يمكن الموقع اتغيّر.")
+
+    for item in report:
+        kind = str(item.get("@type") or "").lower()
+        for bucket in item.get("bucket") or []:
+            balances = bucket.get("bucketBalance") or [{}]
+            first = balances[0] if isinstance(balances, list) and balances else {}
+            remaining_value = (first.get("remainingValue") or {})
+            units = remaining_value.get("units") or ""
+            usage_type = str(bucket.get("usageType") or "").lower()
+
+            if kind == "tariff":
+                plan = plan or (product_names(bucket)[0] if product_names(bucket) else "")
+                for bal in balances:
+                    if str(bal.get("@type") or "").lower() == "remaining":
+                        amount = (bal.get("remainingValue") or {}).get("amount")
+                        if amount is not None:
+                            balance = float(amount)
+                continue
+
+            if usage_type == "negativebalance":
+                amount = remaining_value.get("amount")
+                if amount is not None and float(amount) < 0:
+                    factor = 0.01 if units.strip().upper() in MONEY_UNITS else 1.0
+                    owed += -float(amount) * factor
+                continue
+
+            if units.strip().upper() in MONEY_UNITS or usage_type in ("monetary", "money"):
+                continue
+
+            amount = remaining_value.get("amount")
+            if amount is None:
+                continue
+            remaining = float(amount)
+            counters = bucket.get("bucketCounter") or [{}]
+            used = 0.0
+            if counters and isinstance(counters, list):
+                used_value = ((counters[0] or {}).get("value") or {}).get("amount")
+                if used_value is not None:
+                    used = float(used_value)
+            total = remaining + used
+            valid = bucket.get("validFor") or first.get("validFor") or {}
+            unit_name, factor = unit_of(units)
+            name = product_names(bucket)
+            rows.append({
+                "name": name[0] if name else "",
+                "kind": kind,
+                "unit": unit_name,
+                "remaining": max(remaining * factor, 0.0),
+                "total": max(total * factor, 0.0),
+                "ends": fmt_date(valid.get("endDateTime")),
+                "starts": fmt_date(valid.get("startDateTime")),
+            })
+
+    if not rows and balance is None:
+        raise Fail("فودافون مارجّعتش أي أرقام للخط ده. يمكن الخط مش عليه باقة.")
+    for row in rows:
+        if row["ends"] and not renew:
+            renew = row["ends"]
+        if row["starts"] and not start:
+            start = row["starts"]
+    return {"plan": plan, "balance": balance, "owed": owed, "rows": rows,
+            "renew": renew, "start": start}
+
+
+def read_calls(session, token, msisdn):
+    """ملخّص المكالمات والرسائل من نفس الرقم اللي التطبيق بيعرضه."""
+    url = ("%s/services/dxl/usagemng/usage?@type=DetailedAggregated&relatedParty.id=%s"
+           % (BASE, msisdn))
+    try:
+        data = get_json(session, token, msisdn, url, "المكالمات")
+    except Fail:
+        return None
+    if not isinstance(data, list):
+        return None
+
+    calls = 0.0
+    onnet = 0.0
+    sms = 0.0
+    cost = 0.0
+    for item in data:
+        kind = str(item.get("type") or "").upper()
+        quantity = None
+        for characteristic in item.get("usageCharacteristic") or []:
+            if str(characteristic.get("name") or "").lower() == "quantity":
+                quantity = characteristic.get("value")
+                break
+        try:
+            quantity = float(quantity)
+        except (TypeError, ValueError):
+            continue
+        if quantity < 0:
+            continue
+        if kind.startswith("VOICE"):
+            calls += quantity
+            if kind.startswith("VOICE_ONNET"):
+                onnet += quantity
+            rated = item.get("ratedProductUsage") or [{}]
+            amount = (rated[0] or {}).get("taxIncludedRatingAmount")
+            try:
+                cost += float(amount or 0)
+            except (TypeError, ValueError):
+                pass
+        elif kind.startswith("SMS"):
+            sms += quantity
+    return {"calls": calls, "onnet": onnet, "sms": sms, "cost": round(cost, 2)}
+
+
+def read_payments(session, token, payer):
+    """آخر عمليات الشحن بالكارت من صفحة الفواتير."""
+    url = ("%s/services/dxl/paymentmng/payment?payer.id=%s&@type=creditCardHistory"
+           % (BASE, payer))
+    try:
+        data = get_json(session, token, payer, url, "المدفوعات",
+                        extra={"useCase": "creditCardHistory", "api_id": "WEB"})
+    except Fail:
+        return []
+    if not isinstance(data, list):
+        return []
+    out = []
+    for payment in data:
+        amount = ((payment.get("amount") or {}).get("value"))
+        try:
+            amount = float(amount) / 100.0
+        except (TypeError, ValueError):
+            continue
+        out.append({"at": fmt_date(payment.get("paymentDate")), "amount": amount})
+    out.sort(key=lambda p: p["at"], reverse=True)
+    return out[:3]
+
+
+def type_ar(info):
+    kind = str(info.get("contractType") or info.get("customerType") or "").lower()
+    if "prepaid" in kind or "control" in kind:
+        return "كارت (مدفوع مقدماً)"
+    if "postpaid" in kind:
+        return "فاتورة"
+    return ""
+
+
+def show(number, info, report, calls, payments):
+    lines = ["تم ✅", "الرقم: %s" % number]
+    name = " ".join(x for x in [info.get("firstName"), info.get("lastName")] if x).strip()
+    if name:
+        lines.append("الاسم: %s" % name)
+    kind = type_ar(info)
+    if kind:
+        lines.append("نوع الخط: %s" % kind)
+    if report["plan"]:
+        lines.append("الباقة: %s" % report["plan"])
+    if report["balance"] is not None:
+        lines.append("الرصيد: %s جنيه" % fmt_money(report["balance"]))
+    if report["owed"] and report["owed"] > 0:
+        lines.append("مستحق عليك (مديونية): %s جنيه" % fmt_money(report["owed"]))
+    if report["renew"]:
+        lines.append("التجديد: %s" % report["renew"])
+    elif report["start"]:
+        lines.append("بداية الباقة: %s" % report["start"])
+
+    if report["rows"]:
+        lines.append("— الباقات —")
+        for row in report["rows"][:8]:
+            kind_ar = {"data": "إنترنت", "flex": "فليكس", "voice": "دقائق",
+                       "minutes": "دقائق", "mins": "دقائق", "sms": "رسائل"}.get(row["kind"], "")
+            label = kind_ar or "باقة"
+            if row["name"] and row["name"] != report["plan"]:
+                label = "%s — %s" % (label, row["name"]) if kind_ar else row["name"]
+            if row["total"] > 0:
+                lines.append("• %s: %s من %s %s" % (label, fmt_num(row["remaining"]),
+                                                     fmt_num(row["total"]), row["unit"]))
+            else:
+                lines.append("• %s: %s %s" % (label, fmt_num(row["remaining"]), row["unit"]))
+            if row["ends"]:
+                lines.append("   لحد %s" % row["ends"])
+
+    if calls:
+        text = "• المكالمات: %s دقيقة" % fmt_num(calls["calls"])
+        if calls["onnet"]:
+            text += " (%s على فودافون)" % fmt_num(calls["onnet"])
+        if calls["cost"]:
+            text += " بتكلفة %s جنيه" % fmt_money(calls["cost"])
+        lines.append(text)
+        if calls["sms"]:
+            lines.append("• الرسائل: %s رسائل" % fmt_num(calls["sms"]))
+
+    if payments:
+        lines.append("— آخر شحن —")
+        for payment in payments:
+            lines.append("• %s: %s جنيه" % (payment["at"], fmt_money(payment["amount"])))
+    print("\n".join(lines))
+
+
+def main():
+    number = normalize(ask("اكتب رقم فودافون (زي 01012345678):"))
+    if not number.isdigit() or len(number) != 11 or not number.startswith("01"):
+        raise Fail("الرقم مش شكله صح. لازم 11 رقم ويبدأ بـ 01.")
+    password = ask("اكتب باسورد My Vodafone:")
+    if not password:
+        raise Fail("من غير باسورد مش هقدر أدخل.")
+
+    session, token, info = sign_in(number, password)
+    msisdn = str(info.get("msisdn") or number)
+    payer = str(info.get("userId") or msisdn)
+
+    report = read_report(get_json(
+        session, token, msisdn,
+        "%s/services/dxl/usage/usageConsumptionReport"
+        "?bucket.product.publicIdentifier=%s&@type=aggregated" % (BASE, msisdn),
+        "الباقة"))
+    calls = read_calls(session, token, msisdn)
+    payments = read_payments(session, token, payer)
+    show(number, info, report, calls, payments)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Fail as problem:
+        print("مش هينفع: %s" % problem)
+    except KeyboardInterrupt:
+        print("اتوقف.")
+    except Exception as problem:
+        print("حصل خطأ مش متوقع: %s" % str(problem)[:200])
+''',
+    "we_quota_check": r'''#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""كشف باقي باقة WE (تي إي داتا).
+
+سكربت واحد بيشتغل لوحده، من غير أي ملفات مساعدة.
+المنطق متجمّع من مشروعين عامين على جيتهب:
+  - paulasamir/We-Quota-Checker-
+  - karimawi/TE-QuotaCheck
+ومكتوب من الأول بالشكل اللي بوتك بيشغّل بيه السكربتات.
+
+محتاج: رقم الأرضي (بيبدأ بـ 02) وباسورد حساب my.te.eg
+لو الباسورد مش فاكره، اعمله استرجاع من my.te.eg
+
+ناتج: الباقة، المتبقي، المستخدم، تاريخ التجديد، والرصيد.
+"""
+
+import json
+import os
+import re
+import sys
+from datetime import datetime
+
+try:
+    import requests
+except Exception:
+    print("محتاج مكتبة requests. شغّل الأمر: pip install requests")
+    sys.exit(0)
+
+TIMEOUT = 15
+
+HOSTS = ["https://my.te.eg", "https://api-my.te.eg"]
+
+P1 = "/echannel/service/besapp/base/rest/busiservice/v1/common/querySysParams"
+P2 = "/echannel/service/besapp/base/rest/busiservice/v1/auth/userAuthenticate"
+P3 = "/echannel/service/besapp/base/rest/busiservice/cz/v1/auth/getSubscribedOfferings"
+P4 = "/echannel/service/besapp/base/rest/busiservice/cz/cbs/bb/queryFreeUnit"
+P5 = "/echannel/service/besapp/base/rest/busiservice/cbs/ar/queryBalance"
+
+HERE = os.path.dirname(os.path.abspath(__file__)) if "__file__" in globals() else "."
+CREDS = os.path.join(HERE, "we_quota_creds.json")
+
+
+class Fail(Exception):
+    """خطأ بنعرضه للمستخدم بالعربي بدل ما السكربت يقع.
+    fatal يعني مفيش فايدة من تجربة طريق تاني (باسورد غلط مثلاً)."""
+
+    def __init__(self, message, fatal=False, network=False):
+        Exception.__init__(self, message)
+        self.fatal = fatal
+        self.network = network
+
+
+def normalize(number):
+    """بيخلي الرقم أرقام بس ويبدأ بـ 0، ويشيل +20 لو اتكتبت."""
+    digits = re.sub(r"\D", "", number or "")
+    if digits.startswith("0020"):
+        digits = digits[4:]
+    elif digits.startswith("20") and len(digits) >= 11:
+        digits = digits[2:]
+    if digits and not digits.startswith("0") and len(digits) in (8, 9, 10):
+        digits = "0" + digits
+    return digits
+
+
+def ask(text):
+    try:
+        return input(text + " ").strip()
+    except EOFError:
+        raise Fail("مفيش إدخال.")
+
+
+def fmt_num(value):
+    """رقم بشكل مقروء: 45.2 أو 45."""
+    try:
+        number = float(str(value).replace(",", ""))
+    except (TypeError, ValueError):
+        return str(value)
+    if abs(number - round(number)) < 0.05:
+        return str(int(round(number)))
+    return ("%.1f" % number).rstrip("0").rstrip(".")
+
+
+def fmt_date(ms):
+    try:
+        stamp = float(ms) / 1000.0
+        if stamp < 1000000000:
+            return ""
+        return datetime.fromtimestamp(stamp).strftime("%d/%m/%Y")
+    except (TypeError, ValueError, OSError):
+        return ""
+
+
+def headers_for(host, token=None):
+    data = {
+        "Accept": "application/json, text/plain, */*",
+        "Accept-Language": "ar,en-US;q=0.9,en;q=0.8",
+        "Content-Type": "application/json",
+        "User-Agent": ("Mozilla/5.0 (Linux; Android 12) AppleWebKit/537.36 "
+                       "(KHTML, like Gecko) Chrome/125.0.0.0 Mobile Safari/537.36"),
+        "Origin": host,
+        "Referer": host + "/echannel/",
+        "channelId": "702",
+        "isCoporate": "false",
+        "isMobile": "false",
+        "isSelfcare": "true",
+        "languageCode": "en-US",
+    }
+    if token:
+        data["csrftoken"] = token
+    return data
+
+
+def post(session, url, headers, payload):
+    try:
+        return session.post(url, headers=headers, json=payload, timeout=TIMEOUT)
+    except requests.exceptions.Timeout:
+        raise Fail("سيرفر WE ماردّش. جرّب تاني بعد شوية.", network=True)
+    except requests.exceptions.RequestException:
+        raise Fail("مش قادر أوصل لسيرفر WE. اتأكد إن النت شغال وإن الـ VPN مقفول.",
+                   network=True)
+
+
+def body_of(response, step):
+    """بيرجّع الرد كـ dict ويتأكد إن WE قبلت الطلب."""
+    try:
+        data = response.json()
+    except Exception:
+        raise Fail("WE رجّعت رد غير مفهوم في خطوة %s (HTTP %s)."
+                   % (step, response.status_code))
+    header = data.get("header") or {}
+    code = str(header.get("retCode", header.get("responseCode", "")))
+    if code not in ("0", "0000", ""):
+        message = (header.get("retMsg") or header.get("responseMessage")
+                   or header.get("retMessage") or "").strip()
+        explain(code, message)
+    return data
+
+
+def explain(code, message=None):
+    """بيرمي Fail برسالة WE زي ما هي، مع تفسير بسيط."""
+    low = (message or "").lower()
+    if "captcha" in low or "recaptcha" in low or "verif" in low:
+        raise Fail("WE طلبت تحقق (كابتشا) قبل الدخول، والسكربت مش بيقدر يعديها.\n"
+                   "%s" % (message or "كود %s" % code))
+    if "password" in low or "credential" in low or "auth" in low or code in ("1", "2", "100"):
+        raise Fail("الرقم أو الباسورد غلط. (%s)" % (message or "كود %s" % code),
+                   fatal=True)
+    if message:
+        raise Fail("WE رفضت الطلب: %s (كود %s)" % (message, code))
+    raise Fail("WE رفضت الطلب بكود %s." % code)
+
+
+def flow_besapp(host, number, password):
+    """الطريق الجديد: الـ API اللي my.te.eg نفسه بيستخدمه."""
+    session = requests.Session()
+    acct = "FBB" + number.lstrip("0")
+    base = headers_for(host)
+
+    post(session, host + P1, base, {})
+    auth = body_of(post(session, host + P2, base, {
+        "acctId": acct,
+        "appLocale": "en-US",
+        "password": password,
+        "isSelfcare": "Y",
+        "isMobile": "N",
+        "recaptchaToken": "",
+    }), "الدخول")
+
+    body = auth.get("body") or {}
+    token = body.get("token") or ""
+    subscriber = (body.get("subscriber") or {}).get("subscriberId") or ""
+    acct_id = (body.get("account") or {}).get("acctId") or acct
+    name = (body.get("customer") or {}).get("custName") or ""
+    if not token or not subscriber:
+        raise Fail("WE قبلت الدخول بس مارجّعتش بيانات الحساب كاملة.")
+
+    head = headers_for(host, token)
+    offers = body_of(post(session, host + P3, head, {
+        "msisdn": acct, "numberServiceType": "FBB", "groupId": ""}), "الباقات")
+    offer_list = (offers.get("body") or {}).get("offeringList") or []
+    main = None
+    for offer in offer_list:
+        if offer.get("main"):
+            main = offer
+            break
+    if main is None and offer_list:
+        main = offer_list[0]
+    offer_id = (main or {}).get("mainOfferingId") or ""
+    plan_name = (main or {}).get("offeringName") or (main or {}).get("name") or ""
+
+    unit = None
+    quota = None
+    if offer_id:
+        units = body_of(post(session, host + P4, head, {
+            "subscriberId": subscriber, "mainOfferId": offer_id}), "الباقة")
+        rows = units.get("body")
+        if isinstance(rows, list) and rows:
+            row = rows[0]
+            quota = {
+                "plan": row.get("offerName") or plan_name,
+                "total": row.get("total"),
+                "used": row.get("used"),
+                "remain": row.get("remain"),
+                "unit": row.get("unit") or row.get("measureUnit") or row.get("unitOfMeasure"),
+                "renew": fmt_date(row.get("effectiveTime")),
+                "expire": fmt_date(row.get("expireTime")),
+            }
+            unit = quota["unit"]
+
+    balance = ""
+    try:
+        money = body_of(post(session, host + P5, head, {"acctId": acct_id}), "الرصيد")
+        info = ((money.get("body") or {}).get("balanceInfo") or [{}])[0]
+        amount = info.get("totalAmount")
+        if amount not in (None, ""):
+            balance = "%.2f" % (float(str(amount)) / 10000.0)
+    except Fail:
+        balance = ""
+
+    return {"name": name, "quota": quota, "balance": balance, "unit": unit}
+
+
+def flow_old(number, password):
+    """الطريق القديم (204): api-my.te.eg/api. بنجرّبه لو الجديد رفض."""
+    session = requests.Session()
+    acct = "FBB" + number.lstrip("0")
+    try:
+        token_response = session.get(
+            "https://api-my.te.eg/api/user/generatetoken?channelId=WEB_APP",
+            timeout=TIMEOUT)
+        first = token_response.json()
+        session.headers["Jwt"] = first["body"]["jwt"]
+
+        login = session.post(
+            "https://api-my.te.eg/api/user/login?channelId=WEB_APP",
+            json={"header": {"msisdn": acct, "timestamp": str(int(datetime.now().timestamp())),
+                             "locale": "en", "numberServiceType": "FBB"},
+                  "body": {"password": password}},
+            timeout=TIMEOUT)
+        logged = login.json()
+    except requests.exceptions.RequestException:
+        raise Fail("مش قادر أوصل لسيرفر WE. اتأكد من النت.", network=True)
+
+    header = logged.get("header") or {}
+    if str(header.get("responseCode", "")) != "0":
+        explain(str(header.get("responseCode", "")),
+                header.get("responseMessage") or "")
+    session.headers["Jwt"] = (logged.get("body") or {}).get("jwt") or session.headers["Jwt"]
+    customer = header.get("customerId")
+
+    usage = session.post("https://api-my.te.eg/api/line/freeunitusage", json={
+        "header": {"customerId": customer, "msisdn": acct, "locale": "en",
+                   "numberServiceType": "FBB"},
+        "body": {}}, timeout=TIMEOUT)
+    data = usage.json()
+    if str((data.get("header") or {}).get("responseCode", "")) != "0":
+        raise Fail("WE رفضت طلب الباقة.")
+
+    total = 0.0
+    used = 0.0
+    renew = ""
+    for bundle in (data.get("body") or {}).get("detailedLineUsageList") or []:
+        total += float(bundle.get("initialTotalAmount") or 0)
+        used += float(bundle.get("usedAmount") or 0)
+        stamp = bundle.get("renewalDate") or ""
+        if stamp and not renew:
+            try:
+                renew = datetime.strptime(stamp, "%Y-%m-%d").strftime("%d/%m/%Y")
+            except ValueError:
+                renew = stamp
+    if not total:
+        raise Fail("WE مارجّعتش أرقام الباقة. يمكن الباقة مش مترجلة على الرقم ده.")
+
+    return {"name": "", "unit": "جيجا", "balance": "",
+            "quota": {"plan": "", "total": total, "used": used,
+                      "remain": max(total - used, 0), "renew": "", "expire": renew}}
+
+
+def show(result, number):
+    quota = result.get("quota") or {}
+    lines = ["الرقم: %s" % number]
+    if result.get("name"):
+        lines.append("الاسم: %s" % result["name"])
+    plan = quota.get("plan")
+    if plan:
+        lines.append("الباقة: %s" % plan)
+
+    unit = quota.get("unit") or result.get("unit") or "جيجا"
+    unit = str(unit).replace("GB", "جيجا").replace("gb", "جيجا")
+
+    total = quota.get("total")
+    remain = quota.get("remain")
+    used = quota.get("used")
+    if remain not in (None, ""):
+        if total not in (None, ""):
+            lines.append("المتبقي: %s من %s %s" % (fmt_num(remain), fmt_num(total), unit))
+        else:
+            lines.append("المتبقي: %s %s" % (fmt_num(remain), unit))
+    if used not in (None, ""):
+        try:
+            percent = float(used) / float(total) * 100
+            lines.append("المستخدم: %s %s (%s%%)" % (fmt_num(used), unit, fmt_num(percent)))
+        except (TypeError, ValueError, ZeroDivisionError):
+            lines.append("المستخدم: %s %s" % (fmt_num(used), unit))
+    if quota.get("renew"):
+        lines.append("بداية الباقة: %s" % quota["renew"])
+    if quota.get("expire"):
+        lines.append("التجديد: %s" % quota["expire"])
+    if result.get("balance"):
+        lines.append("الرصيد: %s جنيه" % result["balance"])
+    if not quota:
+        lines.append("الباقة اتفتحت بس مفيش أرقام استهلاك مترجلة على الرقم ده.")
+    else:
+        lines.insert(0, "تم ✅")
+    print("\n".join(lines))
+
+
+def load_creds():
+    try:
+        with open(CREDS, "r", encoding="utf-8") as handle:
+            data = json.load(handle)
+        if data.get("number") and data.get("password"):
+            return data["number"], data["password"]
+    except (IOError, ValueError):
+        pass
+    return None, None
+
+
+def save_creds(number, password):
+    try:
+        with open(CREDS, "w", encoding="utf-8") as handle:
+            json.dump({"number": number, "password": password}, handle)
+        print("حفظت الرقم والباسورد في ملف %s جنب السكربت." % os.path.basename(CREDS))
+    except IOError:
+        pass
+
+
+def main():
+    number, password = load_creds()
+    saved = bool(number)
+    if not saved:
+        number = normalize(ask("اكتب رقم الأرضي (زي 0223456789):"))
+        if not number.isdigit() or len(number) < 8:
+            raise Fail("الرقم مش شكله صح. لازم يبقى أرقام بس وبيبدأ بـ 02.")
+        password = ask("اكتب باسورد my.te.eg:")
+        if not password:
+            raise Fail("من غير باسورد مش هعرف أدخل.")
+
+    last_error = None
+    for host in HOSTS:
+        try:
+            result = flow_besapp(host, number, password)
+            show(result, number)
+            # البوت مبيحفظش بيانات دخول في أي ملف — كل مرة بيسأل من جديد.
+            print("مش بحفظ الباسورد في أي ملف — هسألك تاني المرة الجاية.")
+            return
+        except Fail as error:
+            if error.fatal or error.network:
+                raise
+            last_error = error
+
+    try:
+        show(flow_old(number, password), number)
+        return
+    except Fail as error:
+        if last_error is not None:
+            raise last_error
+        raise error
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Fail as problem:
+        print("مش هينفع: %s" % problem)
+    except KeyboardInterrupt:
+        print("اتوقف.")
+    except Exception as problem:
+        print("حصل خطأ مش متوقع: %s" % str(problem)[:200])
+''',
+    "orange_line": r'''#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""باقة ورصيد خط أورنج مصر من واجهة تطبيق My Orange نفسه.
+
+سكربت واحد بيشتغل لوحده، من غير أي ملفات مساعدة.
+المسارات متجمّعة من مشروع karimawi/Klue العام على جيتهب
+(crates/klue-core/src/carriers/orange.rs، آخر تحديث ديسمبر 2026)،
+ومكتوب بالشكل اللي بوتك بيشغّل بيه السكربتات.
+
+محتاج: رقم أورنج (010/011/012/015) وباسورد حساب My Orange
+ناتج: الاسم، الباقة، الرصيد، آخر يوم للخط (لو كارت)، والباقات المتبقية.
+
+تحذير مهم: أورنج ورا جدار حماية (F5) بيرفض أي عميل مش شبه التطبيق
+بالحرف، فممكن يرفض الطلب من أول مرة. لو حصل ده السكربت هيقولك بصراحة،
+ووقتها البوابة الرسمية أو التطبيق نفسه هما الطريق.
+
+ملحوظة: ده قراءة بس. مفيش شراء ولا تفعيل ولا خصم رصيد.
+"""
+
+import json
+import re
+import sys
+
+try:
+    import requests
+except Exception:
+    print("محتاج مكتبة requests. شغّل الأمر: pip install requests")
+    sys.exit(0)
+
+TIMEOUT = 20
+SERVICES = "https://services.orange.eg"
+BACKEND = "https://backend.orange.eg"
+APP_VERSION = "10.4.3"
+APP_VERSION_CODE = "1043"
+OS_VERSION = "14"
+# بيانات القناة اللي تطبيق My Orange نفسه بيعتمدها. مش باسورد حساب حد.
+CHANNEL_NAME = "MobinilAndMe"
+CHANNEL_PASSWORD = "ig3yh*mk5l42@oj7QAR8yF"
+
+
+class Fail(Exception):
+    """خطأ بنعرضه بالعربي بدل ما السكربت يقع."""
+
+
+def ask(text):
+    try:
+        return input(text + " ").strip()
+    except EOFError:
+        raise Fail("مفيش إدخال. شغّل السكربت من البوت واكتب البيانات.")
+
+
+def normalize(number):
+    digits = re.sub(r"\D", "", number or "")
+    if digits.startswith("0020"):
+        digits = digits[4:]
+    elif digits.startswith("20") and len(digits) >= 11:
+        digits = digits[2:]
+    if digits and not digits.startswith("0") and len(digits) in (9, 10):
+        digits = "0" + digits
+    return digits
+
+
+def blocked_hint():
+    return ("أورنج رفضت الطلب بجدار الحماية بتاعها، وده بيحصل مع أي عميل "
+            "مش شبه التطبيق بالحرف. جرّب تاني بعد نص ساعة من موبايلك على نت "
+            "مصري، ولو رفض برضه استخدم التطبيق أو بوابة أورنج.")
+
+
+def headers(token=None, lang_header=False):
+    head = {
+        "Content-Type": "application/json; charset=UTF-8",
+        "Accept": "application/json",
+        "appversion": APP_VERSION,
+        "osversion": OS_VERSION,
+        "isandroid": "true",
+        "iseasylogin": "false",
+        "User-Agent": "okhttp/4.9.2",
+    }
+    if token:
+        head["token"] = token
+    if lang_header:
+        head["lang"] = "en"
+    return head
+
+
+def channel():
+    return {"ChannelName": CHANNEL_NAME, "ChannelPassword": CHANNEL_PASSWORD}
+
+
+def post(url, body, head, what):
+    try:
+        response = requests.post(url, data=json.dumps(body), headers=head, timeout=TIMEOUT)
+    except requests.exceptions.Timeout:
+        raise Fail("أورنج ماردّت على طلب %s. جرّب تاني بعد شوية." % what)
+    except requests.exceptions.RequestException:
+        raise Fail("مش قادر أوصل لسيرفر أورنج. اتأكد إن النت شغال والـ VPN مقفول.")
+
+    text = response.text or ""
+    if "<title>Request Rejected</title>" in text or "The requested URL was rejected" in text:
+        raise Fail(blocked_hint())
+    if response.status_code in (401, 403):
+        raise Fail("أورنج رفضت طلب %s (كود %s). جرّب تدخل تاني." % (what, response.status_code))
+    try:
+        return json.loads(text)
+    except Exception:
+        raise Fail("رد أورنج في %s مش مفهوم (كود %s). يمكن الخدمة اتغيّرت." % (what, response.status_code))
+
+
+def inner(data, key):
+    """رد أورنج بيلفّ الناتج في مفتاح اسمه اسم الدالة."""
+    if isinstance(data, dict) and isinstance(data.get(key), dict):
+        return data[key]
+    return data
+
+
+def error_code(payload):
+    try:
+        return int(payload.get("ErrorCode"))
+    except (TypeError, ValueError, AttributeError):
+        return None
+
+
+def error_text(payload):
+    if not isinstance(payload, dict):
+        return ""
+    return str(payload.get("ErrorDescription") or payload.get("ErrorMessage") or "").strip()
+
+
+def sign_in(number, password):
+    body = {
+        "dialNumber": number,
+        "password": password,
+        "channel": {"ChannelName": CHANNEL_NAME, "ChannelPassword": CHANNEL_PASSWORD},
+        "lang": "en-US",
+        "isAndroid": True,
+        "appVersion": APP_VERSION,
+    }
+    data = post(SERVICES + "/SignIn.svc/SignInUser", body, headers(), "الدخول")
+    result = inner(data, "SignInUserResult")
+    token = result.get("AccessToken")
+    if not token:
+        code = error_code(result)
+        message = error_text(result)
+        low = message.lower()
+        if code == 9 or "password" in low or "invalid" in low or "incorrect" in low:
+            raise Fail("الرقم أو الباسورد غلط.")
+        if "too many" in low or "locked" in low or "exceeded" in low:
+            raise Fail("أورنج قافلة الدخول مؤقتاً بعد محاولات كتير. استنى نص ساعة.")
+        if code == 7 or "mobinil" in low:
+            raise Fail("الرقم ده مش خط أورنج موبايل.")
+        raise Fail("الدخول مكملش.%s" % (" " + message if message else ""))
+    return token, result.get("UserData") or {}
+
+
+def dial_info(token, number, password):
+    body = {
+        "channel": channel(),
+        "CurrentVersion": APP_VERSION_CODE,
+        "dial": number,
+        "isCoin": True,
+        "lang": "en",
+        "password": password,
+        "isEasyLogin": False,
+    }
+    data = post(BACKEND + "/api/V2/Account/GetDialInfo", body, headers(token), "بيانات الخط")
+    code = error_code(data)
+    if code not in (None, 0):
+        if code == 7 or data.get("IsMobinil") is False:
+            raise Fail("الرقم ده مش خط أورنج موبايل.")
+        raise Fail("أورنج رفضت قراءة بيانات الخط.%s"
+                   % (" " + error_text(data) if error_text(data) else ""))
+    return {
+        "rp_code": data.get("RpCode") or "",
+        "service_class": str(data.get("ServiceClassID") or ""),
+        "plan": data.get("PlanName") or "",
+        "package": data.get("DialPackage") or "",
+        "balance": data.get("Balance"),
+        "expiry": data.get("ExpiryDate") or "",
+    }
+
+
+def buckets(token, number, password, line):
+    """الباقات المفتوحة على الخط: الأساسية والإضافات."""
+    body = {
+        "channel": channel(),
+        "lang": "en",
+        "Dial": number,
+        "Password": password,
+        "IsEasyLogin": False,
+        "dial": number,
+        "rPCode": line["rp_code"],
+        "serviceClassId": line["service_class"],
+    }
+    data = post(BACKEND + "/APIs/CoreAPIs/Internet/api/InternetConsumption/GetActivatedBuckets",
+                body, headers(token, lang_header=True), "الباقات")
+    rows = []
+
+    def one(bucket):
+        if not isinstance(bucket, dict):
+            return None
+        name = bucket.get("bucketName")
+        if not name:
+            return None
+        return {
+            "name": name,
+            "remaining": bucket.get("remainingSize"),
+            "total": bucket.get("bucketSize"),
+            "unit": bucket.get("sizeUnit") or "",
+            "ends": bucket.get("expiryDate") or bucket.get("renewalDate") or "",
+        }
+
+    main = one(data.get("mainBucket"))
+    if main:
+        rows.append(main)
+    for key in ("addOnBuckets", "extensionBuckets", "bonusBuckets", "kartElKebirBuckets"):
+        for bucket in data.get(key) or []:
+            row = one(bucket)
+            if row:
+                rows.append(row)
+    return rows
+
+
+def fmt_num(value):
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return str(value)
+    if abs(number - round(number)) < 0.05:
+        return str(int(round(number)))
+    return ("%.2f" % number).rstrip("0").rstrip(".")
+
+
+def fmt_date(text):
+    text = str(text or "")
+    match = re.match(r"(\d{4})-(\d{2})-(\d{2})", text)
+    if match:
+        return "%s/%s/%s" % (match.group(3), match.group(2), match.group(1))
+    return text[:16]
+
+
+def fmt_size(value, unit):
+    """أورنج بترجّع الحجم بالبايت في الغالب، بنحوّله لميجا/جيجا."""
+    unit = str(unit or "").lower()
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return str(value), unit.upper()
+    if unit in ("gb", "giga", "gigabyte"):
+        return fmt_num(number), "جيجا"
+    if unit in ("mb", "mega", "megabyte"):
+        return fmt_num(number), "ميجا"
+    if number >= 1024 ** 3:
+        return fmt_num(number / (1024.0 ** 3)), "جيجا"
+    if number >= 1024 ** 2:
+        return fmt_num(number / (1024.0 ** 2)), "ميجا"
+    if number >= 1024:
+        return fmt_num(number / 1024.0), "كيلو"
+    return fmt_num(number), "بايت"
+
+
+def show(number, user, line, rows):
+    lines = ["تم ✅", "الرقم: %s" % number]
+    name = " ".join(x for x in [user.get("FirstName"), user.get("LastName")] if x).strip()
+    if name:
+        lines.append("الاسم: %s" % name)
+    package = str(line["package"] or "").lower()
+    if package in ("prepaid", "postpaid"):
+        lines.append("نوع الخط: %s" % ("كارت (مدفوع مقدماً)" if package == "prepaid" else "فاتورة"))
+    if line["plan"]:
+        lines.append("الباقة: %s" % line["plan"])
+    if line["balance"] is not None:
+        lines.append("الرصيد: %s جنيه" % fmt_num(line["balance"]))
+    if line["expiry"]:
+        lines.append("الخط صالح لحد: %s" % fmt_date(line["expiry"]))
+
+    if rows:
+        lines.append("— الباقات —")
+        for row in rows[:8]:
+            size, unit = fmt_size(row["remaining"], row["unit"])
+            total, total_unit = fmt_size(row["total"], row["unit"])
+            unit = total_unit if total_unit in ("جيجا", "ميجا") else unit
+            if row["total"]:
+                text = "• %s: %s من %s %s" % (row["name"], size, total, unit)
+            else:
+                text = "• %s: %s %s" % (row["name"], size, unit)
+            lines.append(text)
+            if row["ends"]:
+                lines.append("   لحد %s" % fmt_date(row["ends"]))
+    print("\n".join(lines))
+
+
+def main():
+    number = normalize(ask("اكتب رقم أورنج (زي 01012345678):"))
+    if not number.isdigit() or len(number) != 11 or not number.startswith("01"):
+        raise Fail("الرقم مش شكله صح. لازم 11 رقم ويبدأ بـ 01.")
+    password = ask("اكتب باسورد My Orange:")
+    if not password:
+        raise Fail("من غير باسورد مش هقدر أدخل.")
+
+    token, user = sign_in(number, password)
+    line = dial_info(token, number, password)
+    try:
+        rows = buckets(token, number, password, line)
+    except Fail:
+        rows = []
+    show(number, user, line, rows)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Fail as problem:
+        print("مش هينفع: %s" % problem)
+    except KeyboardInterrupt:
+        print("اتوقف.")
+    except Exception as problem:
+        print("حصل خطأ مش متوقع: %s" % str(problem)[:200])
+''',
 }
 
 
@@ -1875,9 +3318,10 @@ MENU = [
      "items": [
          {"key": "etisalat", "label": "اتصالات",
           "scripts": ["etisalat", "my_etisalat", "del_accounts", "Twist_Music_Kemo_v4"]},
-         {"key": "vodafone", "label": "فودافون", "scripts": []},
-         {"key": "orange", "label": "اورنج", "scripts": []},
-         {"key": "we", "label": "we", "scripts": []},
+         {"key": "vodafone", "label": "فودافون",
+          "scripts": ["vf_quota_check", "vf_line_report"]},
+         {"key": "orange", "label": "اورنج", "scripts": ["orange_line"]},
+         {"key": "we", "label": "we", "scripts": ["we_quota_check"]},
      ]},
 ]
 
