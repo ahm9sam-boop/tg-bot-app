@@ -26,6 +26,10 @@ _ME = None
 _READY = False
 
 HOME_CALLBACK = "menu"      # زر «الرئيسية» بيرجع لقايمة البوت نفسها
+
+# بوابة الاشتراك: شاشة «حسابي» بس هي اللي بتطلب الانضمام للقنوات.
+GATED_COMMANDS = ("account",)
+GATED_CALLBACKS = ("acc_scr_account",)
 ACCOUNT_CALLBACK = "acc_scr_account"
 
 
@@ -168,6 +172,9 @@ class _BridgeBot(object):
             return None
 
 
+_BRIDGE = _BridgeBot()
+
+
 # ================== التركيب ==================
 
 def setup(send, edit, answer, member, photo, owner_id=None, store_path=None, me=None):
@@ -179,7 +186,7 @@ def setup(send, edit, answer, member, photo, owner_id=None, store_path=None, me=
     if owner_id:
         # الأدمن والمالك بتاع البوت هو صاحب البوت، مش الرقم المكتوب في الملف
         panel.configure(admin_id=owner_id, owner_id=owner_id)
-    panel.register(_BridgeBot(), home_callback=HOME_CALLBACK)
+    panel.register(_BRIDGE, home_callback=HOME_CALLBACK)
     _READY = True
     return True
 
@@ -198,9 +205,32 @@ def command_handler(name):
     return _COMMANDS.get(str(name or "").lstrip("/").split("@")[0].lower())
 
 
+def gate_block(user_id):
+    """None لو المستخدم عدّى، أو شاشة الانضمام لو لسه مشتركش.
+
+    الأدمن وصاحب البوت بيمرّوا على طول من جوه الملف نفسه.
+    """
+    try:
+        return panel.must_join(user_id, _BRIDGE)
+    except Exception:
+        return None
+
+
+def _command_of(msg):
+    text = (msg or {}).get("text") or ""
+    first = text.strip().split(" ")[0] if text.strip() else ""
+    return first.lstrip("/").split("@")[0].lower()
+
+
 def handle_command(msg, handler):
     """بينادي أمر من أوامر الملف على رسالة تيليجرام الخام."""
-    handler(_Message(msg))
+    message = _Message(msg)
+    if _command_of(msg) in GATED_COMMANDS:
+        block = gate_block(message.from_user.id)
+        if block:
+            _SEND(message.chat.id, block["text"], _markup(block.get("markup")), True)
+            return True
+    handler(message)
     return True
 
 
@@ -224,6 +254,20 @@ def handle_text(msg):
 def handle_callback(cb):
     """زرار acc_* أو kpanel_*."""
     call = _Call(cb)
+    chat_id = call.message.chat.id
+    message_id = call.message.message_id
+    # بوابة الاشتراك: شاشة حسابي، وزرار «تحققت» بعد الانضمام
+    if call.data in GATED_CALLBACKS or call.data == "acc_check":
+        block = gate_block(call.from_user.id)
+        if block:
+            _EDIT(chat_id, message_id, block["text"], _markup(block.get("markup")))
+            _ANSWER(call.id, "لازم تشترك الأول.", True)
+            return True
+        if call.data == "acc_check":
+            _ANSWER(call.id, "تمام، اتأكدت من الاشتراك.", True)
+            text, markup = panel.screen("account", call.from_user.id, call.from_user)
+            _EDIT(chat_id, message_id, text, _markup(markup))
+            return True
     for func, handler in list(_CALLBACKS):
         try:
             if func is not None and not func(call):
@@ -241,6 +285,23 @@ def handle_callback(cb):
 def account_button():
     """الزرار الوحيد اللي بيظهر في قايمة البوت."""
     return {"text": "\U0001F464 حسابي", "callback_data": ACCOUNT_CALLBACK}
+
+
+def post_test_proof():
+    """كارت إثبات تجريبي على قناة الإثباتات، وبيرجع نتيجة المحاولة."""
+    try:
+        channel = panel.proofs_channel()
+    except Exception as exc:
+        return {"ok": False, "channel": None, "error": str(exc)}
+    if not channel:
+        return {"ok": False, "channel": None,
+                "error": "مفيش قناة إثباتات متظبطة (PROOFS_CHANNEL)."}
+    try:
+        text = panel.proof_text(0, "اختبار", "اختبار", "0", 1, 1, 1, 1)
+        _SEND(channel, text, None, False)
+        return {"ok": True, "channel": str(channel), "error": None}
+    except Exception as exc:
+        return {"ok": False, "channel": str(channel), "error": str(exc)}
 
 
 def on_start(msg):

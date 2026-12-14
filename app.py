@@ -3910,6 +3910,15 @@ def handle(msg):
         cmd_help(chat_id)
     elif cmd == "/menu":
         send(chat_id, start_card(), keyboard=home_keyboard(admin), markdown_html=True)
+    elif cmd == "/prooftest":
+        if not admin:
+            return send(chat_id, "الأدمن بس.")
+        if acc_bridge is None or not acc_bridge.ready():
+            return send(chat_id, "قسم الحساب مش متاح.")
+        result = acc_bridge.post_test_proof()
+        if result.get("ok"):
+            return send(chat_id, "✅ كارت تجريبي اتبعت على %s" % result.get("channel"))
+        return send(chat_id, "❌ الكارت ماتبعتش: %s" % (result.get("error") or "مش معروف"))
     elif cmd == "/list":
         cmd_list(chat_id, pay_hidden(user))
     elif cmd == "/save":
