@@ -326,6 +326,10 @@ def account_button():
     return {"text": "\U0001F464 حسابي", "callback_data": ACCOUNT_CALLBACK}
 
 
+PROOFS_PLATFORM_LABEL = "SPX — الثقافة المالية"
+PROOF_RUN_PLATFORMS = {"spx_solve": PROOFS_PLATFORM_LABEL}
+
+
 def post_test_proof():
     """كارت إثبات تجريبي على قناة الإثباتات، وبيرجع نتيجة المحاولة."""
     try:
@@ -341,6 +345,66 @@ def post_test_proof():
         return {"ok": True, "channel": str(channel), "error": None}
     except Exception as exc:
         return {"ok": False, "channel": str(channel), "error": str(exc)}
+
+
+def proof_run_text(platform, chat_id, student_name, done, total, chapters, reviews, tests, seconds):
+    """كارت إثبات لسكريبت خلّص شغل: نفس شكل كارت الملف، بس بأرقام السكريبت."""
+    return (
+        "🏆 New Proof\n"
+        + panel.SEP
+        + "\n📌 البند: —\n"
+        "🗂 البيانات: %s\n"
+        "👤 الطالب: %s | %s\n"
+        "🎓 المنصة: %s\n"
+        "✅ المواد اللي خلصت: %s/%s\n"
+        "📚 دروس: %s | مراجعات: %s | اختبارات: %s\n"
+        "⏱ الوقت: %s ثانية\n"
+        "📅 التاريخ: %s"
+        % (platform, student_name or "—", chat_id, platform,
+           done, total, chapters, reviews, tests, seconds, panel._fmt_date())
+    )
+
+
+def parse_run_output(output):
+    """بياخد أرقام السكريبت من سطور الخلاصة اللي بيطبعها."""
+    import re
+    text = output or ""
+    found = {"name": "", "done": 0, "total": 0, "chapters": 0, "reviews": 0, "tests": 0}
+    match = re.search(r"أهلاً (.+?) ✅", text)
+    if match:
+        found["name"] = match.group(1).strip()
+    match = re.search(r"المواد: (\d+) من (\d+) خلصت", text)
+    if match:
+        found["done"], found["total"] = int(match.group(1)), int(match.group(2))
+    match = re.search(r"الدروس: (\d+) \| المراجعات: (\d+) \| الاختبارات: (\d+)", text)
+    if match:
+        found["chapters"], found["reviews"], found["tests"] = (int(match.group(1)),
+                                                                int(match.group(2)),
+                                                                int(match.group(3)))
+    return found
+
+
+def post_run_proof(name, chat_id, output, seconds):
+    """بعد ما سكريبت يخلص: بينشر كارت إثبات في القناة، لو ليه قناة وخلص مادة."""
+    platform = PROOF_RUN_PLATFORMS.get(str(name))
+    if not platform:
+        return None
+    try:
+        channel = panel.proofs_channel()
+    except Exception:
+        return None
+    if not channel:
+        return None
+    data = parse_run_output(output)
+    if data["done"] <= 0:
+        return None
+    text = proof_run_text(platform, chat_id, data["name"], data["done"], data["total"],
+                          data["chapters"], data["reviews"], data["tests"], seconds)
+    try:
+        _SEND(channel, text, None, False)
+        return True
+    except Exception:
+        return False
 
 
 def on_start(msg):

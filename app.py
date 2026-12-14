@@ -75,6 +75,10 @@ except Exception:      # لو السيرفر مفيهوش بيانات توقي�
 VERSION = "clean-ui-2"
 
 TIMEOUT = 60          # أقصى مدة لتشغيل السكريبت (ثانية)
+# سكريبتات محتاجة وقت أطول (بتشتغل خطوة خطوة وبتبعت تقدمها)
+SCRIPT_TIMEOUTS = {"spx_solve": 240}
+# سكريبتات ليها كارت إثبات في قناة الإثباتات لما تخلص
+PROOF_SCRIPTS = {"spx_solve": "SPX — الثقافة المالية"}
 MAX_OUTPUT = 3000     # أقصى عدد حروف ترجع من كل سكريبت
 MAX_SOURCE = 200000   # أقصى حجم للسكريبت الواحد
 MAX_LIST = 40         # أقصى عدد أسماء في /list
@@ -435,6 +439,395 @@ def flag():
 
 
 flag()''',
+    # حل مادة الثقافة المالية على منصة SPX
+    "spx_solve": r'''#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""حل مادة الثقافة المالية على منصة SPX — ملف واحد يشتغل في بوتك.
+
+الكود متاخد من كلاس SPXClient في مستودع marwan646-glitch/qureo-telegram-bot
+(ملف main.py، فرع main). نفس الطلبات والـ endpoints والترتيب، والفَرْق بس في
+الواجهة: بيسأل بالعربي، بيطبع سطر تقدم لكل مادة ولكل بند، وفي الآخر خلاصة.
+
+محتاج: login id وباسورد منصة SPX (نفس بيانات دخول الطالب).
+لازم نت مصري والـ VPN مقفول، لأن المنصة بترفض أي اتصال من برة مصر (403).
+
+مفيش توكن ولا بيانات محفوظة في أي ملف، كل دخول بيسأل من جديد.
+المصدر والتحذيرات في ملف spx_notes.md جنبه.
+"""
+
+import sys
+import time
+
+try:
+    import requests
+except Exception:
+    print("محتاج مكتبة requests. شغّل الأمر: pip install requests")
+    sys.exit(0)
+
+TIMEOUT = 20
+RUN_SECONDS = 55
+BASE = "https://egy.app.spx-learning-square.com/api/v1"
+ORIGIN = "https://egy.app.spx-learning-square.com"
+
+BLOCKED_TEXT = ("المنصة رافضة الاتصال من الشبكة دي (403). "
+                "لازم نت مصري والـ VPN مقفول.")
+NETWORK_TEXT = "مش قادر أوصل لمنصة SPX. اتأكد إن النت شغال."
+
+
+class Fail(Exception):
+    """خطأ بنطبع للمستخدم بالعربي بدل ما السكربت يقع."""
+
+
+class TimeUp(Exception):
+    """خلص الوقت المسموح للسكربت، بنوقف ونطبع الخلاصة."""
+
+
+def ask(text):
+    try:
+        return input(text + " ").strip()
+    except EOFError:
+        raise Fail("مفيش إدخال.")
+
+
+def safe_json(response):
+    try:
+        return response.json()
+    except Exception:
+        return None
+
+
+def short(value, limit=40):
+    text = str(value or "").replace("\n", " ").strip()
+    return text[:limit] or "بدون اسم"
+
+
+# ════════════════════════════════════════════════════════════════
+#  منطق منصة SPX (زي ما هو في المصدر)
+# ════════════════════════════════════════════════════════════════
+class SPXClient:
+    def __init__(self):
+        self.session = requests.Session()
+        self.session.headers.update({
+            "User-Agent": "Mozilla/5.0 (X11; Linux x86_64; rv:159.0) Gecko/20100101 Firefox/159.0",
+            "Accept": "application/json, text/plain, */*",
+            "Content-Type": "application/json",
+            "Origin": ORIGIN,
+            "Referer": ORIGIN + "/login",
+            "Accept-Language": "en-US,en;q=0.9,ar;q=0.8",
+        })
+        self.subjects = []
+
+    def _get(self, path):
+        try:
+            return self.session.get(BASE + path, timeout=TIMEOUT)
+        except requests.exceptions.RequestException:
+            raise Fail(NETWORK_TEXT)
+
+    def _post(self, path, body=None):
+        try:
+            return self.session.post(BASE + path, json=(body if body is not None else {}),
+                                     timeout=TIMEOUT)
+        except requests.exceptions.RequestException:
+            raise Fail(NETWORK_TEXT)
+
+    def _put(self, path, body=None):
+        try:
+            return self.session.put(BASE + path, json=(body if body is not None else {}),
+                                    timeout=TIMEOUT)
+        except requests.exceptions.RequestException:
+            raise Fail(NETWORK_TEXT)
+
+    def login(self, login_id, password):
+        try:
+            r = self.session.post(BASE + "/auth/login",
+                                  json={"login_id": login_id, "password": password},
+                                  timeout=TIMEOUT)
+        except requests.exceptions.RequestException:
+            raise Fail(NETWORK_TEXT)
+        if r.status_code == 403:
+            raise Fail(BLOCKED_TEXT)
+        if r.status_code == 401:
+            raise Fail("الـ login id أو الباسورد غلط.")
+        body = safe_json(r)
+        if r.status_code != 200 or body is None:
+            raise Fail("فشل الدخول لمنصة SPX (HTTP %s)." % r.status_code)
+        if not body.get("success"):
+            raise Fail("فشل الدخول لمنصة SPX: %s" %
+                       short(body.get("message") or body.get("error") or "بيانات غير مقبولة", 60))
+
+        me = safe_json(self._get("/auth/me")) or {}
+        userinfo = me.get("data") or body.get("data") or {}
+        if not userinfo.get("id"):
+            raise Fail("ملف الطالب مش متاح في SPX.")
+
+        listed = safe_json(self._get("/subjects")) or {}
+        if not isinstance(listed, dict):
+            raise Fail(BLOCKED_TEXT)
+        raw = listed.get("data") or []
+        valid = [s for s in raw if isinstance(s, dict)
+                 and s.get("kind") != "game" and (s.get("total_items") or 0) > 0]
+        self.subjects = valid or [s for s in raw
+                                 if isinstance(s, dict) and s.get("kind") != "game"]
+        return userinfo
+
+    def _get_curriculum(self, subject_id):
+        data = (safe_json(self._get("/subjects/%s/curriculum" % subject_id)) or {}).get("data")
+        return data if isinstance(data, list) else []
+
+    def _solve_chapter(self, subject_id, chapter_id, time_left):
+        r = self._get("/chapters/%s/blocks" % chapter_id)
+        if r.status_code != 200:
+            return False
+        data = (safe_json(r) or {}).get("data") or {}
+        chapter_info = data.get("chapter") or {}
+        if chapter_info.get("is_completed"):
+            return True
+
+        cleared = set(chapter_info.get("cleared_block_ids") or [])
+        q_blocks = [b for b in (data.get("blocks") or [])
+                    if b.get("type") == "question" and b.get("id") not in cleared]
+
+        for block in q_blocks:
+            for opt in (block.get("options") or []):
+                if time_left() <= 0:
+                    raise TimeUp()
+                ans_r = self._post("/chapters/%s/answer" % chapter_id,
+                                   {"block_id": block["id"],
+                                    "selected_option_id": opt["id"],
+                                    "hint_used": 0})
+                ans_data = (safe_json(ans_r) or {}).get("data") or {}
+                if ans_r.status_code == 200 and ans_data.get("is_correct"):
+                    break
+                time.sleep(0.03)
+
+        comp_r = self._post("/chapters/%s/complete" % chapter_id, {})
+        comp_body = safe_json(comp_r) or {}
+        if comp_r.status_code == 200 and comp_body.get("success"):
+            self._post("/subjects/%s/achievements/unlock" % subject_id, {})
+            return True
+        return False
+
+    def _complete_review(self, review_id):
+        self._get("/reviews/%s/items" % review_id)
+        r = self._post("/reviews/%s/complete" % review_id, {})
+        return r.status_code == 200 and bool((safe_json(r) or {}).get("success"))
+
+    def _solve_test(self, test_id, time_left):
+        known_correct = {}
+        tried_wrong = {}
+        best_passed = False
+
+        for _ in range(1, 11):
+            if time_left() <= 0:
+                raise TimeUp()
+            start_r = self._post("/tests/%s/start" % test_id, {})
+            if start_r.status_code != 200:
+                return best_passed
+
+            data = (safe_json(start_r) or {}).get("data") or {}
+            test_questions = data.get("test_questions") or []
+            options_dict = data.get("options") or {}
+            if not test_questions:
+                return False
+
+            chosen_map = {}
+            for tq in test_questions:
+                tq_id = tq["id"]
+                q_id = str(tq["question_id"])
+                opts = options_dict.get(q_id) or []
+                if not opts:
+                    continue
+                if q_id in known_correct:
+                    selected_id = known_correct[q_id]
+                else:
+                    bad = tried_wrong.get(q_id, set())
+                    selected_id = next((o["id"] for o in opts if o["id"] not in bad),
+                                       opts[0]["id"])
+                chosen_map[tq_id] = (q_id, selected_id)
+                self._put("/tests/%s/questions/%s/answer" % (test_id, tq_id),
+                          {"selected_option_id": selected_id})
+
+            sub_r = self._post("/tests/%s/submit" % test_id, {})
+            sub_body = safe_json(sub_r) or {}
+            if sub_r.status_code != 200 or not sub_body.get("success"):
+                return best_passed
+
+            sub_data = sub_body.get("data") or {}
+            resp_info = sub_data.get("response") or {}
+            score = resp_info.get("total_score", 0) or 0
+            if resp_info.get("passed"):
+                best_passed = True
+
+            for qr in sub_data.get("question_responses") or []:
+                tq_id = qr.get("test_question_id")
+                if tq_id not in chosen_map:
+                    continue
+                q_id, opt_id = chosen_map[tq_id]
+                if qr.get("correct_option_id") is not None:
+                    known_correct[q_id] = qr["correct_option_id"]
+                elif qr.get("is_correct"):
+                    known_correct[q_id] = opt_id
+                else:
+                    tried_wrong.setdefault(q_id, set()).add(opt_id)
+
+            if score >= 100:
+                return True
+            time.sleep(0.3)
+
+        return best_passed
+
+
+# ════════════════════════════════════════════════════════════════
+#  الواجهة: سطر تقدم لكل مادة ولكل بند
+# ════════════════════════════════════════════════════════════════
+TYPE_NAMES = {"chapter": "درس", "review": "مراجعة", "test": "اختبار"}
+
+
+def run_subject(client, subject, index, total_subjects, time_left, stats):
+    sid = subject["id"]
+    label = subject.get("name") or "الثقافة المالية"
+    print("\nالمادة %s من %s: %s" % (index, total_subjects, label), flush=True)
+    client.session.headers.update({"Referer": "%s/subjects/%s/curriculum" % (ORIGIN, sid)})
+    client._post("/subjects/%s/media-cookie" % sid, {})
+
+    guard = 0
+    total = 0
+    done_now = 0
+    attempts = {}
+    while True:
+        guard += 1
+        if time_left() <= 0:
+            raise TimeUp()
+        if guard > 500:
+            print("  وقفت المادة دي: عدد الخطوات كتر عن الحد.", flush=True)
+            return False
+
+        curriculum = client._get_curriculum(sid)
+        if not curriculum:
+            break
+        all_items = [item for unit in curriculum for item in (unit.get("items") or [])]
+        done_now = sum(1 for item in all_items if item.get("is_completed"))
+        total = len(all_items)
+
+        next_item = None
+        for unit in curriculum:
+            for item in unit.get("items") or []:
+                if item.get("is_unlocked") and not item.get("is_completed"):
+                    next_item = item
+                    break
+            if next_item:
+                break
+
+        if not next_item:
+            break
+
+        item_id = next_item["id"]
+        item_type = next_item.get("item_type", "")
+        kind = TYPE_NAMES.get(item_type)
+        if not kind:
+            print("  وقفت المادة دي: بند نوعه مش معروف (%s)." % short(item_type, 20), flush=True)
+            return False
+
+        attempts[item_id] = attempts.get(item_id, 0) + 1
+        if attempts[item_id] > 2:
+            print("  وقفت المادة دي: المنصة مش بتعلّم نفس البند إنه خلص بعد الحل.", flush=True)
+            return False
+
+        print("  [%s من %s] %s" % (done_now + 1, total, kind), flush=True)
+
+        if item_type == "chapter":
+            ok = client._solve_chapter(sid, item_id, time_left)
+        elif item_type == "review":
+            ok = client._complete_review(item_id)
+        else:
+            ok = client._solve_test(item_id, time_left)
+
+        if not ok:
+            print("  [%s من %s] %s: متوقف — المنصة مردّتش بإتمام." %
+                  (done_now + 1, total, kind), flush=True)
+            return False
+
+        stats[item_type] = stats.get(item_type, 0) + 1
+        print("  [%s من %s] %s: تم" % (done_now + 1, total, kind), flush=True)
+        time.sleep(0.1)
+
+    print("  خلصت المادة: %s من %s بند." % (done_now, total), flush=True)
+    return True
+
+
+def main():
+    print("حل مادة الثقافة المالية على منصة SPX")
+    login_id = ask("اكتب login id بتاع منصة SPX:")
+    if not login_id:
+        raise Fail("من غير login id مش هعرف أدخل.")
+    password = ask("اكتب باسورد منصة SPX:")
+    if not password:
+        raise Fail("من غير باسورد مش هعرف أدخل.")
+
+    client = SPXClient()
+    print("\nبسجل الدخول...", flush=True)
+    userinfo = client.login(login_id, password)
+
+    name = (userinfo.get("name") or userinfo.get("student_name")
+            or userinfo.get("full_name") or userinfo.get("display_name")
+            or userinfo.get("username"))
+    if name:
+        print("أهلاً %s ✅" % short(name, 50), flush=True)
+    else:
+        print("دخلت ✅", flush=True)
+
+    if not client.subjects:
+        raise Fail("الحساب فاتح بس مفيش مواد متاحة عليه.")
+
+    started = time.monotonic()
+
+    def time_left():
+        return RUN_SECONDS - (time.monotonic() - started)
+
+    stats = {}
+    subjects_done = 0
+    stopped_all = False
+    total_subjects = len(client.subjects)
+
+    for index, subject in enumerate(client.subjects, 1):
+        if time_left() <= 0:
+            stopped_all = True
+            break
+        try:
+            if run_subject(client, subject, index, total_subjects, time_left, stats):
+                subjects_done += 1
+            else:
+                stopped_all = True
+                break
+        except TimeUp:
+            stopped_all = True
+            break
+        except Fail as problem:
+            print("  وقفت هنا: %s" % problem, flush=True)
+            stopped_all = True
+            break
+
+    print("\nالخلاصة:", flush=True)
+    print("  المواد: %s من %s خلصت" % (subjects_done, total_subjects), flush=True)
+    print("  الدروس: %s | المراجعات: %s | الاختبارات: %s" % (
+        stats.get("chapter", 0), stats.get("review", 0), stats.get("test", 0)), flush=True)
+    if stopped_all:
+        print("  الشغل وقف قبل ما يخلص (وقت أو مشكلة). شغّل السكربت تاني وكمّل من المكان اللي وقف فيه.",
+              flush=True)
+    else:
+        print("  خلصت كل المواد المتاحة ✅", flush=True)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Fail as problem:
+        print("\nمش هينفع: %s" % problem)
+    except KeyboardInterrupt:
+        print("\nاتوقف.")
+    except Exception as problem:
+        print("\nحصل خطأ مش متوقع: %s" % str(problem)[:200])
+''',
 }
 
 
@@ -1456,7 +1849,8 @@ def script_label(name):
 # قسم -> (سكريبتات على طول) أو (مشغّلين وكل مشغّل ليه سكريبتاته)
 MENU = [
     {"key": "platform", "label": "\U0001F9E9 المنصة",
-     "items": [{"script": "kero"}, {"script": "Tofas"}]},
+     "items": [{"script": "kero"}, {"script": "Tofas"},
+               {"script": "spx_solve", "label": "الثقافة المالية (SPX)"}]},
     {"key": "net", "label": "\U0001F310 النت المجاني",
      "items": [
          {"key": "etisalat", "label": "اتصالات",
@@ -1553,7 +1947,7 @@ def section_keyboard(section):
         elif item.get("script"):
             name = item["script"]
             if name in available:
-                buttons.append({"text": script_label(name),
+                buttons.append({"text": item.get("label") or script_label(name),
                                 "callback_data": "run:" + name[:56]})
     rows = two_per_row(buttons)
     # شاشة الملف الخاصة بالقسم: المنصات جوّه قسم المنصة، والخدمات جوّه قسم الخدمات
@@ -3476,7 +3870,7 @@ def run_code(name, source, chat_id=None):
     output = io.TextIOWrapper(proc.stdout, encoding="utf-8",
                               errors="replace", newline="")
     SESSION["proc"] = proc
-    SESSION["deadline"] = time.time() + TIMEOUT
+    SESSION["deadline"] = time.time() + SCRIPT_TIMEOUTS.get(name, TIMEOUT)
     SESSION["killed"] = None
     threading.Thread(target=_watch, args=(proc,), daemon=True).start()
 
@@ -3509,7 +3903,7 @@ def run_code(name, source, chat_id=None):
                     proc.stdin.flush()
                 except Exception:
                     break
-                SESSION["deadline"] = time.time() + TIMEOUT
+                SESSION["deadline"] = time.time() + SCRIPT_TIMEOUTS.get(name, TIMEOUT)
                 continue
     finally:
         try:
@@ -3631,6 +4025,13 @@ def run_source(chat_id, name, source):
 
     send(chat_id, result_card(name, code, secs, body),
          keyboard=result_keyboard(name), markdown_html=True)
+
+    # كارت الإثبات: للسكريبتات اللي ليها قناة إثباتات، ولما الشغل يخلص كامل
+    if code == 0 and name in PROOF_SCRIPTS and acc_bridge is not None and acc_bridge.ready():
+        try:
+            acc_bridge.post_run_proof(name, chat_id, body, secs)
+        except Exception as exc:      # noqa: BLE001
+            say("كارت الإثبات:", exc)
 
 
 def cancel_run(chat_id):
@@ -3864,6 +4265,13 @@ def handle(msg):
         if not text:
             return send(chat_id, "مستني رد على السؤال. ابعت /cancel لو عايز تلغي.")
         SESSION["answer"] = text
+        # سؤال باسورد؟ بنمسح رسالة الباسورد من الشات عشان ما تفضلش متسجلة
+        question = (LAST_QUESTION.get("text") or "").lower()
+        if any(word in question for word in ("باسورد", "password", "pass")):
+            try:
+                api("deleteMessage", chat_id=chat_id, message_id=msg.get("message_id"))
+            except Exception as exc:      # noqa: BLE001
+                say("مسح رسالة الباسورد:", exc)
         ev = SESSION.get("event")
         if ev is not None:
             ev.set()
