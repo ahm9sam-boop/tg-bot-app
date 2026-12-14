@@ -6854,6 +6854,14 @@ def main():
             seed_builtin_scripts()
             names = list_scripts()
             say("سكريبتات الداتاسيت: %d — %s" % (len(names), ", ".join(names) or "مفيش"))
+            try:
+                raw = hf_request(HF_API % HF_REPO + "/tree/%s?recursive=true" % HF_BRANCH)
+                items = json.loads(raw.decode("utf-8")) if raw else []
+                paths = [i.get("path") for i in items
+                         if isinstance(i, dict) and i.get("type") == "file"]
+                say("ملفات الداتاسيت: %d — %s" % (len(paths), ", ".join(sorted(paths))[:1500]))
+            except Exception as exc:      # noqa: BLE001
+                say("قايمة ملفات الداتاسيت فشلت:", exc)
         finally:
             if acc_bridge is not None:
                 try:
