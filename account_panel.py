@@ -1205,6 +1205,10 @@ def account_keyboard(user_id):
         InlineKeyboardButton("💎 الاشتراك والباقات", callback_data=_PLANS_CALLBACK),
         _contact_button(),
     )
+    kb.row(
+        InlineKeyboardButton("📖 طريقة الاستخدام", callback_data="acc_scr_help"),
+        InlineKeyboardButton("👨‍💻 المطور", callback_data="acc_scr_dev"),
+    )
     kb.row(_home_row())
     return kb
 
