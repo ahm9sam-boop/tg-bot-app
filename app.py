@@ -4016,12 +4016,22 @@ def cmd_document(chat_id, doc, caption):
     run_source(chat_id, label, code)
 
 
-def acc_run_guard(chat_id, user_id=None):
-    """بيخصم محاولة قبل أي سكريبت. بيرجع True لو يسمح بالتشغيل.
+def platform_scripts():
+    """أسماء سكريبتات قسم «🧩 المنصة» بس — هي اللي بتستهلك محاولات."""
+    section = find_section("platform") or {}
+    return {str(item.get("script")) for item in (section.get("items") or [])
+            if item.get("script")}
 
-    الأدمن والمالك مش بيتخصم منهم، والباقي بيحتاج رصيد محاولات.
+
+def acc_run_guard(chat_id, name, user_id=None):
+    """بيخصم محاولة قبل تشغيل سكريبت من قسم المنصة بس.
+
+    باقي الأقسام (النت المجاني وغيرها) بتشتغل مجانًا وما بتلمسش الرصيد.
+    الأدمن والمالك مش بيتخصم منهم.
     """
     if acc_bridge is None or not acc_bridge.ready():
+        return True
+    if str(name) not in platform_scripts():
         return True
     uid = user_id or chat_id
     if is_admin(uid):
@@ -4046,7 +4056,7 @@ def run_source(chat_id, name, source):
     global RUNNING
     if RUNNING:
         return send(chat_id, "فيه سكريبت شغال دلوقتي. استنى يخلص أو ابعت /cancel.")
-    if not acc_run_guard(chat_id):
+    if not acc_run_guard(chat_id, name):
         return
     RUNNING = True
     SESSION.update({"active": True, "waiting": False, "chat_id": chat_id,
@@ -4073,7 +4083,8 @@ def run_source(chat_id, name, source):
     send(chat_id, result_card(name, code, secs, body),
          keyboard=result_keyboard(name), markdown_html=True)
 
-    if code == 0 and acc_bridge is not None and acc_bridge.ready():
+    if code == 0 and str(name) in platform_scripts() \
+            and acc_bridge is not None and acc_bridge.ready():
         try:
             acc_bridge.note_task_done(chat_id)
         except Exception as exc:      # noqa: BLE001
