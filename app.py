@@ -4146,14 +4146,21 @@ def handle_callback(cb):
     if not gate_open(user):
         return gate_screen(chat_id, user_id)
 
-    def show(keyboard):
+    def show(keyboard, text=None):
+        """بيغيّر الشاشة كلها: النص والأزرار، مش الأزرار بس."""
         if message_id:
             try:
+                if text:
+                    return api("editMessageText", chat_id=chat_id,
+                               message_id=message_id, text=text[:4000],
+                               reply_markup=keyboard, parse_mode="HTML",
+                               disable_web_page_preview=True)
                 return api("editMessageReplyMarkup", chat_id=chat_id,
                            message_id=message_id, reply_markup=keyboard)
             except Exception as exc:
-                say("editMessageReplyMarkup:", exc)
-        return send(chat_id, "اختار من القائمة:", keyboard=keyboard)
+                say("تعديل الشاشة:", exc)
+        return send(chat_id, text or "اختار من القائمة:", keyboard=keyboard,
+                    markdown_html=bool(text))
 
     if data == "noop":
         return
@@ -4168,22 +4175,32 @@ def handle_callback(cb):
             return
         if section.get("key") == PAY_SECTION and pay_guard(chat_id, user):
             return
-        return show(section_keyboard(section))
+        return show(section_keyboard(section),
+                    "<b>%s</b>\nاختار اللي عايزه من تحت:\n" % section.get("label"))
     if data.startswith("op:"):
         item = find_operator(data[3:])
         if item is None:
             return
-        return show(operator_keyboard(item))
+        names = operator_scripts(item, list_scripts())
+        title = item.get("label") or item.get("key") or "الخدمة"
+        if not names and not (INFO_BUTTONS.get(item.get("key") or "")):
+            return show(home_keyboard(admin),
+                        "<b>%s</b>\nالخدمة دي لسه مفيهاش سكريبتات متظبطة.\n"
+                        "اختار قسم تاني من تحت:" % title)
+        return show(operator_keyboard(item),
+                    "<b>%s</b>\n%s\n" % (title, "اختار السكريبت اللي عايزه:" if names
+                                         else "اختار من تحت:"))
     if data.startswith("back:"):
         if SESSION.get("waiting"):
             cancel_run(chat_id)
-        return show(home_keyboard(admin))
+        return show(home_keyboard(admin), start_card())
     if data.startswith("all:"):
         try:
             page = int(data[4:])
         except ValueError:
             page = 0
-        return show(scripts_keyboard(page, hide=pay_hidden(user)))
+        return show(scripts_keyboard(page, hide=pay_hidden(user)),
+                    "<b>\U0001F4DA كل السكريبتات</b>\nدوس على الاسم يشغّل:")
     if data.startswith("ans:"):
         if not (SESSION.get("active") and SESSION.get("waiting")):
             return send(chat_id, "مفيش سؤال مستني رد دلوقتي.")
@@ -6822,6 +6839,7 @@ def main():
                 store_path=ACC_LOCAL,
                 me=lambda: api("getMe"),
                 menu=MENU,
+                available=list_scripts(),
             )
             say("قسم الحساب والدعوات اتظبط.")
             threading.Thread(target=acc_watch, daemon=True).start()
@@ -6831,7 +6849,17 @@ def main():
         say("قسم الحساب والدعوات مش متاح:", _ACC_ERROR)
 
     # سكريبتات البوت بتتحفظ في الداتاسيت في الخلفية، عشان الويبهوك مايتأخرش
-    threading.Thread(target=seed_builtin_scripts, daemon=True).start()
+    def _seed_then_catalog():
+        try:
+            seed_builtin_scripts()
+        finally:
+            if acc_bridge is not None:
+                try:
+                    acc_bridge.set_catalog(MENU, list_scripts())
+                except Exception as exc:      # noqa: BLE001
+                    say("قايمة شاشات الحساب:", exc)
+
+    threading.Thread(target=_seed_then_catalog, daemon=True).start()
 
     if PUBLIC_URL and WEBHOOK_SECRET:
         # وضع الويبهوك: مفيش polling، والخدمة بتصحى لما تيجي رسالة

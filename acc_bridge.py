@@ -177,17 +177,20 @@ _BRIDGE = _BridgeBot()
 
 # ================== التركيب ==================
 
-def set_catalog(menu):
+def set_catalog(menu, available=None):
     """بيركّب شاشات «المنصات» و«الخدمات» بتاعة الملف على أقسام البوت الحقيقية.
 
     كل عنصر في قايمة البوت بيتحوّل لزرار في الشاشة بنفس الكولباك بتاعه
     (run: للسكريبت، op: للمشغّل)، فمفيش زرار ميّت ولا قايمة تانية مكررة.
+    available: أسماء السكريبتات الموجودة فعلًا — أي سكريبت مش موجود بيتخطى،
+    ولو القسم فضى بيظهر زرار القسم نفسه بدل ما الشاشة تبقى فاضية.
     """
     platforms, services = [], []
     for section in menu or []:
         if not isinstance(section, dict):
             continue
         sec_key = str(section.get("key") or "")
+        entries = []
         for item in section.get("items") or []:
             if not isinstance(item, dict):
                 continue
@@ -195,15 +198,19 @@ def set_catalog(menu):
             if not label:
                 continue
             if item.get("key"):
-                entry = ("\U0001F4F6", label, "op:" + str(item["key"]))
+                entries.append(("\U0001F4F6", label, "op:" + str(item["key"])))
             elif item.get("script"):
-                entry = ("\U0001F9E9", label, "run:" + str(item["script"])[:56])
-            else:
-                continue
-            if sec_key == "platform":
-                platforms.append(entry)
-            else:
-                services.append(entry)
+                name = str(item["script"])
+                if available is not None and name not in available:
+                    continue
+                entries.append(("\U0001F9E9", label, "run:" + name[:56]))
+        if not entries and sec_key:
+            entries = [("\U0001F9E9" if sec_key == "platform" else "\U0001F310",
+                        str(section.get("label") or sec_key), "sec:" + sec_key)]
+        if sec_key == "platform":
+            platforms = entries
+        else:
+            services = entries
     if platforms:
         panel.PLATFORMS = platforms
     if services:
@@ -211,7 +218,7 @@ def set_catalog(menu):
     return {"platforms": len(platforms), "services": len(services)}
 
 
-def setup(send, edit, answer, member, photo, owner_id=None, store_path=None, me=None, menu=None):
+def setup(send, edit, answer, member, photo, owner_id=None, store_path=None, me=None, menu=None, available=None):
     """بندّه من app.py مرة واحدة بعد ما البوت يقوم."""
     global _SEND, _EDIT, _ANSWER, _MEMBER, _PHOTO, _ME, _READY
     _SEND, _EDIT, _ANSWER, _MEMBER, _PHOTO, _ME = send, edit, answer, member, photo, me
@@ -220,7 +227,7 @@ def setup(send, edit, answer, member, photo, owner_id=None, store_path=None, me=
     if owner_id:
         # الأدمن والمالك بتاع البوت هو صاحب البوت، مش الرقم المكتوب في الملف
         panel.configure(admin_id=owner_id, owner_id=owner_id)
-    set_catalog(menu)
+    set_catalog(menu, available)
     panel.register(_BRIDGE, home_callback=HOME_CALLBACK)
     _READY = True
     return True
