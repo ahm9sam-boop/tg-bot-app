@@ -1504,6 +1504,7 @@ def panel_text():
         _header("👑 لوحة التحكم")
         + "\n👥 المستخدمين: <b>%s</b>\n🚫 المحظورين: <b>%s</b>\n"
         "🎟 أكواد متاحة: <b>%s</b> من %s\n📣 قنوات الاشتراك: <b>%s</b>\n"
+        "🏆 قناة الإثباتات: <b>%s</b>\n"
         "🎯 حد الدعوات: <b>%s</b>\n🛠 الصيانة: <b>%s</b>"
         % (
             len(users),
@@ -1511,6 +1512,7 @@ def panel_text():
             len(available),
             len(codes),
             len(channels),
+            "متظبطة" if proofs_channel() else "مش متظبطة",
             _cap_from(data),
             "شغالة" if data["meta"].get("maintenance") else "مقفولة",
         )

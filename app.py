@@ -1952,6 +1952,8 @@ def home_keyboard(admin=False):
         rows.append([acc_bridge.account_button()])
     rows.append([CONTACT_BUTTON, ADD_BUTTON])
     if admin:
+        # لوحة التحكم بتظهر لصاحب البوت/الأدمن بس — القايمة بتتبني لكل واحد لوحده
+        rows.append([{"text": "\U0001F451 لوحة التحكم", "callback_data": "kpanel_home"}])
         rows.append([ADMIN_BUTTON])
     return {"inline_keyboard": rows}
 
