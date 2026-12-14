@@ -256,9 +256,14 @@ def gate_block(user_id):
     الأدمن وصاحب البوت بيمرّوا على طول من جوه الملف نفسه.
     """
     try:
-        return panel.must_join(user_id, _BRIDGE)
-    except Exception:
+        block = panel.must_join(user_id, _BRIDGE)
+    except Exception as exc:      # noqa: BLE001
+        print("⚠️ بوابة: فحص فشل | user=%s | %s" % (user_id, exc), flush=True)
         return None
+    if block:
+        print("بوابة: %s ممنوع | missing=%s | unsure=%s"
+              % (user_id, block.get("missing"), block.get("unsure")), flush=True)
+    return block
 
 
 def _command_of(msg):
@@ -342,6 +347,20 @@ def account_button():
 
 PROOFS_PLATFORM_LABEL = "SPX — الثقافة المالية"
 PROOF_RUN_PLATFORMS = {"spx_solve": PROOFS_PLATFORM_LABEL}
+
+
+def gate_selftest(owner_id=None):
+    """بيسجّل في اللوج نتيجة فحص العضوية لكل قناة — عشان نعرف البوت أدمن ولا لأ."""
+    try:
+        channels = panel.required_channels()
+    except Exception as exc:      # noqa: BLE001
+        print("⚠️ بوابة: مفيش قنوات |", exc, flush=True)
+        return
+    print("بوابة: القنوات المطلوبة = %s" % ([c.get("id") for c in channels] or "مفيش"), flush=True)
+    if owner_id:
+        for channel in channels:
+            state = panel._member_state(_BRIDGE, channel.get("id"), owner_id)
+            print("بوابة: %s -> %s (owner)" % (channel.get("id"), state), flush=True)
 
 
 def run_permission(user_id):

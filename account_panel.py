@@ -690,6 +690,8 @@ def required_channels():
     with _guarded():
         data = _load()
         stored = data["meta"].get("required_channels")
+        if not stored:      # لسه ما اتظبطتش، أو فضيت — بنرجع لقايمة الملف
+            stored = None
         if stored is None:
             seeded = [c for c in (_channel_entry(x) for x in (REQUIRED_CHANNELS or [])) if c]
             data["meta"]["required_channels"] = seeded

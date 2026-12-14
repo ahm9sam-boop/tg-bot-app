@@ -8352,6 +8352,10 @@ def main():
                 available=list_scripts(),
             )
             say("قسم الحساب والدعوات اتظبط.")
+            try:
+                acc_bridge.gate_selftest(OWNER_ID or None)
+            except Exception as exc:      # noqa: BLE001
+                say("فحص البوابة:", exc)
             threading.Thread(target=acc_watch, daemon=True).start()
         except Exception as exc:      # noqa: BLE001
             say("قسم الحساب والدعوات مش اتظبط:", exc)
