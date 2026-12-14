@@ -1125,15 +1125,125 @@ def dev_keyboard():
     return InlineKeyboardMarkup().row(_home_row())
 
 
+def list_plans():
+    """الباقات اللي الأدمن ضافها (اسم، محاولات، سعر). فاضية = مفيش باقات."""
+    plans = (_snapshot()["meta"] or {}).get("plans") or []
+    return [p for p in plans if isinstance(p, dict)]
+
+
+def _new_plan_id(plans):
+    used = {str(p.get("id")) for p in plans}
+    number = 1
+    while str(number) in used:
+        number += 1
+    return str(number)
+
+
+def parse_plan_line(text):
+    """«الاسم | المحاولات | السعر» -> (اسم, محاولات, سعر) أو None."""
+    parts = [part.strip() for part in str(text or "").split("|")]
+    if len(parts) < 3:
+        parts = [part.strip() for part in str(text or "").split(",")]
+    if len(parts) < 3:
+        return None
+    name, attempts, price = parts[0], parts[1], " | ".join(parts[2:]).strip()
+    if not name or not price:
+        return None
+    attempts_value = _as_int(attempts)
+    if attempts_value <= 0:
+        return None
+    return name[:60], attempts_value, price[:40]
+
+
+def add_plan(name, attempts, price, actor=None):
+    with _guarded():
+        data = _load()
+        plans = [p for p in (data["meta"].get("plans") or []) if isinstance(p, dict)]
+        entry = {"id": _new_plan_id(plans), "name": name, "attempts": _as_int(attempts), "price": price}
+        plans.append(entry)
+        data["meta"]["plans"] = plans
+        _append_log(data, actor, "plan_add", "%s | %s | %s" % (name, attempts, price))
+        _save(data)
+        return entry
+
+
+def update_plan(plan_id, name=None, attempts=None, price=None, actor=None):
+    with _guarded():
+        data = _load()
+        plans = [p for p in (data["meta"].get("plans") or []) if isinstance(p, dict)]
+        for entry in plans:
+            if str(entry.get("id")) != str(plan_id):
+                continue
+            if name:
+                entry["name"] = name
+            if attempts:
+                entry["attempts"] = _as_int(attempts)
+            if price:
+                entry["price"] = price
+            data["meta"]["plans"] = plans
+            _append_log(data, actor, "plan_edit", "%s | %s | %s" % (entry.get("name"), entry.get("attempts"), entry.get("price")))
+            _save(data)
+            return entry
+        return None
+
+
+def delete_plan(plan_id, actor=None):
+    with _guarded():
+        data = _load()
+        plans = [p for p in (data["meta"].get("plans") or []) if isinstance(p, dict)]
+        left = [p for p in plans if str(p.get("id")) != str(plan_id)]
+        if len(left) == len(plans):
+            return False
+        data["meta"]["plans"] = left
+        _append_log(data, actor, "plan_del", str(plan_id))
+        _save(data)
+        return True
+
+
+def plans_admin_text():
+    plans = list_plans()
+    if not plans:
+        return (_header("💎 الباقات") + "\nمفيش باقات مضافة.\n" + SEP
+                + "\nابعت: الاسم | عدد المحاولات | السعر\nزي: باقة شهر | 30 | 50 جنيه")
+    lines = [_header("💎 الباقات") + "\nدوس على باقة تعدّلها أو تمسحها:"]
+    for entry in plans:
+        lines.append("• <b>%s</b> — %s محاولة — %s" % (
+            html.escape(str(entry.get("name"))), _as_int(entry.get("attempts")),
+            html.escape(str(entry.get("price")))))
+    lines.append(SEP + "\nلإضافة باقة: الاسم | عدد المحاولات | السعر")
+    return "\n".join(lines)
+
+
+def plans_admin_keyboard():
+    kb = InlineKeyboardMarkup()
+    for entry in list_plans():
+        kb.row(
+            InlineKeyboardButton("✏️ %s" % str(entry.get("name"))[:20],
+                                 callback_data="kpanel_planedit_%s" % entry.get("id")),
+            InlineKeyboardButton("🗑 مسح",
+                                 callback_data="kpanel_plandel_%s" % entry.get("id")),
+        )
+    kb.row(InlineKeyboardButton("➕ إضافة باقة", callback_data="kpanel_planadd"))
+    kb.row(InlineKeyboardButton("🔙 رجوع", callback_data="kpanel_home"))
+    return kb
+
+
 def plans_text():
-    return (
-        _header("💎 الاشتراك والباقات")
-        + "\nالاشتراك بيتم بطريقتين:\n"
-        "🎟 <b>كود تفعيل</b>: تحطه من «حسابي ← تفعيل كود» وبيزوّد محاولاتك.\n"
-        "🎁 <b>دعوات</b>: كل صاحبك يفتح لينك الدعوة ويتفعّل، محاولاتك بتزيد.\n"
-        + SEP
-        + "\nالأسعار والباقات نفسها بيحددها الأدمن، كلّمه وهو يقولك المتاح."
-    )
+    plans = list_plans()
+    if not plans:
+        return (
+            _header("💎 الاشتراك والباقات")
+            + "\nمفيش باقات متاحة دلوقتي.\n"
+            + SEP
+            + "\nتقدر تفعّل كود من «🎟 تفعيل كود» أو تعزم صاحبك من «🎁 دعوة الأصدقاء»."
+        )
+    lines = [_header("💎 الاشتراك والباقات"), "الباقات المتاحة دلوقتي:"]
+    for entry in plans:
+        lines.append("• <b>%s</b> — %s محاولة — %s" % (
+            html.escape(str(entry.get("name"))), _as_int(entry.get("attempts")),
+            html.escape(str(entry.get("price")))))
+    lines.append(SEP + "\nلشراء باقة كلّم الأدمن.")
+    return "\n".join(lines)
 
 
 def plans_keyboard():
@@ -1417,6 +1527,8 @@ def panel_keyboard():
         InlineKeyboardButton("👥 المستخدمين", callback_data="kpanel_users_0"),
         InlineKeyboardButton("📝 السجل", callback_data="kpanel_log"),
     )
+    kb.row(InlineKeyboardButton("💎 الباقات", callback_data="kpanel_plans"))
+    kb.row(InlineKeyboardButton("🎁 منح محاولات لمستخدم", callback_data="kpanel_give"))
     return kb
 
 
@@ -1775,6 +1887,42 @@ def _handle_panel_callback(bot, call):
         text, markup = user_view(target)
         _swap(bot, call, text, markup)
         _answer(bot, call, "اتحظر 🚫" if ban else "اتفك الحظر ✅", show_alert=True)
+    elif data == "kpanel_plans":
+        _swap(bot, call, plans_admin_text(), plans_admin_keyboard())
+    elif data == "kpanel_planadd":
+        _set_pending(call.from_user.id, "plan")
+        _swap(
+            bot,
+            call,
+            _header("➕ باقة جديدة")
+            + "\nابعت بالشكل ده:\n<code>الاسم | عدد المحاولات | السعر</code>\n"
+            "زي: <code>باقة شهر | 30 | 50 جنيه</code>",
+            InlineKeyboardMarkup().row(InlineKeyboardButton("🔙 رجوع", callback_data="kpanel_plans")),
+        )
+    elif data.startswith("kpanel_planedit_"):
+        plan_id = data[len("kpanel_planedit_"):]
+        _set_pending(call.from_user.id, "planedit:%s" % plan_id)
+        _swap(
+            bot,
+            call,
+            _header("✏️ تعديل باقة")
+            + "\nابعت الشكل الجديد:\n<code>الاسم | عدد المحاولات | السعر</code>",
+            InlineKeyboardMarkup().row(InlineKeyboardButton("🔙 رجوع", callback_data="kpanel_plans")),
+        )
+    elif data.startswith("kpanel_plandel_"):
+        plan_id = data[len("kpanel_plandel_"):]
+        done = delete_plan(plan_id, actor=call.from_user.id)
+        _swap(bot, call, plans_admin_text(), plans_admin_keyboard())
+        _answer(bot, call, "الباقة اتشالت 🗑" if done else "مفيش باقة بالرقم ده.", show_alert=True)
+    elif data == "kpanel_give":
+        _set_pending(call.from_user.id, "give")
+        _swap(
+            bot,
+            call,
+            _header("🎁 منح محاولات")
+            + "\nابعت: <code>الآيدي عدد_المحاولات</code>\nزي: <code>123456789 5</code>",
+            InlineKeyboardMarkup().row(InlineKeyboardButton("🔙 رجوع", callback_data="kpanel_home")),
+        )
     elif data.startswith("kpanel_cancel_"):
         code = data[len("kpanel_cancel_"):]
         done = cancel_code(code, actor=call.from_user.id)
@@ -1939,6 +2087,41 @@ def register(bot, home_callback=None, plans_callback=None):
         elif kind == "channel":
             ok, reply, _ = add_channel(text, bot=bot, actor=user.id)
             bot.send_message(message.chat.id, ("✅ " if ok else "❌ ") + reply, reply_markup=channels_keyboard())
+        elif kind == "plan" or str(kind).startswith("planedit:"):
+            parsed = parse_plan_line(text)
+            if not parsed:
+                bot.send_message(
+                    message.chat.id,
+                    "الشكل مش مفهوم. ابعت: <code>الاسم | عدد المحاولات | السعر</code>",
+                    reply_markup=InlineKeyboardMarkup().row(
+                        InlineKeyboardButton("🔙 رجوع", callback_data="kpanel_plans")),
+                )
+                return
+            name, attempts, price = parsed
+            if str(kind).startswith("planedit:"):
+                entry = update_plan(str(kind).split(":", 1)[1], name, attempts, price, actor=user.id)
+            else:
+                entry = add_plan(name, attempts, price, actor=user.id)
+            bot.send_message(
+                message.chat.id,
+                ("✅ الباقة اتحفظت: <b>%s</b> — %s محاولة — %s" % (
+                    html.escape(str(entry.get("name"))), _as_int(entry.get("attempts")),
+                    html.escape(str(entry.get("price"))))) if entry else "معرفتش أحفظ الباقة.",
+                reply_markup=plans_admin_keyboard(),
+            )
+        elif kind == "give":
+            parts = text.replace("|", " ").split()
+            if len(parts) < 2 or not parts[0].lstrip("-").isdigit() or not parts[1].isdigit():
+                bot.send_message(message.chat.id, "ابعت: <code>الآيدي عدد_المحاولات</code>")
+                return
+            target = int(parts[0])
+            amount = max(1, _as_int(parts[1], 1))
+            balance = bump_attempt(target, amount)
+            bot.send_message(
+                message.chat.id,
+                "✅ %s محاولة اتحطّت لـ %s. رصيده بقى <b>%s</b>." % (amount, target, balance),
+                reply_markup=panel_keyboard(),
+            )
         elif kind == "invitelimit":
             ok, reply = set_invite_limit(text, actor=user.id)
             bot.send_message(message.chat.id, ("✅ " if ok else "❌ ") + reply, reply_markup=panel_keyboard())
