@@ -346,6 +346,44 @@ PROOFS_PLATFORM_LABEL = "SPX — الثقافة المالية"
 PROOF_RUN_PLATFORMS = {"spx_solve": PROOFS_PLATFORM_LABEL}
 
 
+def run_permission(user_id):
+    """قبل أي تشغيل: بيخصم محاولة ويقول النتيجة.
+
+    ok / maintenance / banned / empty. أي مشكلة في البيانات بتعدّي (fail-open)
+    عشان البوت مايقفلش على الناس بسبب ملف.
+    """
+    uid = int(user_id)
+    try:
+        if panel.maintenance_on():
+            return "maintenance"
+        record = panel.get_user(uid)
+        if record is None:
+            panel.register_start(uid)
+            record = panel.get_user(uid) or {}
+        if record.get("banned"):
+            return "banned"
+        return "ok" if panel.spend_attempt(uid) else "empty"
+    except Exception as exc:      # noqa: BLE001
+        print("⚠️ المحاولات:", exc, flush=True)
+        return "ok"
+
+
+def attempts_left(user_id):
+    """رصيد المحاولات الحالي."""
+    try:
+        return panel.attempts_balance(user_id)
+    except Exception:
+        return None
+
+
+def note_task_done(user_id):
+    """مهمة خلصت بنجاح — بيزوّد عدّاد المهام."""
+    try:
+        return panel.bump_task_done(user_id)
+    except Exception:
+        return None
+
+
 def post_test_proof():
     """كارت إثبات تجريبي على قناة الإثباتات، وبيرجع نتيجة المحاولة."""
     try:

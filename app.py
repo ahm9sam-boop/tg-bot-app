@@ -4016,11 +4016,38 @@ def cmd_document(chat_id, doc, caption):
     run_source(chat_id, label, code)
 
 
+def acc_run_guard(chat_id, user_id=None):
+    """بيخصم محاولة قبل أي سكريبت. بيرجع True لو يسمح بالتشغيل.
+
+    الأدمن والمالك مش بيتخصم منهم، والباقي بيحتاج رصيد محاولات.
+    """
+    if acc_bridge is None or not acc_bridge.ready():
+        return True
+    uid = user_id or chat_id
+    if is_admin(uid):
+        return True
+    state = acc_bridge.run_permission(uid)
+    if state == "ok":
+        return True
+    if state == "maintenance":
+        send(chat_id, "\U0001F6E0 البوت في صيانة دلوقتي، جرّب بعد شوية.")
+    elif state == "banned":
+        send(chat_id, "\U0001F6AB حسابك محظور. كلّم الأدمن.")
+    else:
+        send(chat_id, "\U0001F3AB مفيش محاولات عندك.\n"
+                      "فعّل كود من «\U0001F464 حسابي ← \U0001F3AB تفعيل كود»\n"
+                      "أو اعزم صاحبك من «\U0001F464 حسابي ← \U0001F381 دعوة الأصدقاء» — "
+                      "كل واحد يفعّل بيجيبلك محاولة.")
+    return False
+
+
 def run_source(chat_id, name, source):
     """يشغّل كود جاهز ويبعت النتيجة بنفس شكل /run."""
     global RUNNING
     if RUNNING:
         return send(chat_id, "فيه سكريبت شغال دلوقتي. استنى يخلص أو ابعت /cancel.")
+    if not acc_run_guard(chat_id):
+        return
     RUNNING = True
     SESSION.update({"active": True, "waiting": False, "chat_id": chat_id,
                     "answer": None, "event": None, "started": time.time(),
@@ -4045,6 +4072,12 @@ def run_source(chat_id, name, source):
 
     send(chat_id, result_card(name, code, secs, body),
          keyboard=result_keyboard(name), markdown_html=True)
+
+    if code == 0 and acc_bridge is not None and acc_bridge.ready():
+        try:
+            acc_bridge.note_task_done(chat_id)
+        except Exception as exc:      # noqa: BLE001
+            say("عدّاد المهام:", exc)
 
     # كارت الإثبات: للسكريبتات اللي ليها قناة إثباتات، ولما الشغل يخلص كامل
     if code == 0 and name in PROOF_SCRIPTS and acc_bridge is not None and acc_bridge.ready():
